@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Console – MyVirt</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <style>
+    html, body { height: 100%; overflow: hidden; background: #000; }
+    .cbar { position: fixed; top: 0; left: 0; right: 0; height: 42px; display: flex; align-items: center; gap: 6px; padding: 0 10px;
+            background: var(--panel); border-bottom: 1px solid var(--border); z-index: 10; }
+    .cbar .title { font-weight: 600; margin-right: 8px; display: flex; align-items: center; gap: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .cbar button { height: 28px; font-size: 12.5px; padding: 0 9px; }
+    #screen { position: fixed; top: 42px; left: 0; right: 0; bottom: 0; background: #000; }
+    #overlay { position: fixed; top: 42px; left: 0; right: 0; bottom: 0; display: flex; align-items: center; justify-content: center;
+               flex-direction: column; gap: 12px; color: #cbd5e1; background: rgba(0,0,0,.75); z-index: 5; text-align: center; padding: 16px; }
+    .keys { position: absolute; top: 40px; right: 0; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 4px; min-width: 190px; z-index: 20; }
+    .keys button { width: 100%; justify-content: flex-start; border: 0; background: none; }
+    .keys button:hover { background: var(--panel-2); }
+    .typebox { position: fixed; top: 52px; right: 12px; width: min(420px, calc(100vw - 24px)); z-index: 30; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+    @media (max-width: 700px) { .cbar .lbl { display: none; } }
+  </style>
+</head>
+<body>
+  <div class="cbar">
+    <span class="title"><span class="dot" id="st-dot"></span><span id="vm-name">Console</span></span>
+    <span class="grow"></span>
+    <button id="b-cad" title="Send Ctrl+Alt+Del">Ctrl+Alt+Del</button>
+    <div style="position:relative">
+      <button id="b-keys" title="Send special keys">Keys ▾</button>
+      <div class="keys" id="keys" hidden>
+        <button data-combo="ctrl,alt,f1">Ctrl+Alt+F1</button>
+        <button data-combo="ctrl,alt,f2">Ctrl+Alt+F2</button>
+        <button data-combo="ctrl,alt,f7">Ctrl+Alt+F7</button>
+        <button data-combo="ctrl,alt,backspace">Ctrl+Alt+Backspace</button>
+        <button data-combo="alt,tab">Alt+Tab</button>
+        <button data-combo="alt,f4">Alt+F4</button>
+        <button data-combo="super">Windows / Super key</button>
+        <button data-combo="esc">Esc</button>
+        <button data-combo="printscreen">Print Screen</button>
+      </div>
+    </div>
+    <button id="b-type" title="Type text into the VM (e.g. a password)"><span class="lbl">Type text</span><span>⌨</span></button>
+    <button id="b-scale" title="Toggle scaling"><span class="lbl">Scale: fit</span></button>
+    <button id="b-full" title="Fullscreen">⛶</button>
+    <button id="b-reconnect" title="Reconnect">↻</button>
+    <button id="b-power" title="Start the VM" hidden>▶ Start</button>
+  </div>
+  <div id="screen"></div>
+  <div id="overlay"><div id="ov-msg">Connecting…</div><div id="ov-actions"></div></div>
+  <div class="card typebox" id="typebox" hidden>
+    <b>Type text into the VM</b>
+    <textarea id="type-text" rows="3" placeholder="Text is sent as key presses (US keyboard layout)"></textarea>
+    <label class="check small"><input type="checkbox" id="type-enter"> Press Enter afterwards</label>
+    <div class="row" style="justify-content:flex-end"><button id="type-cancel">Cancel</button><button class="primary" id="type-send">Send</button></div>
+  </div>
+  <script type="module" src="/static/console.js"></script>
+</body>
+</html>

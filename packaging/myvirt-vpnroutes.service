@@ -1,0 +1,17 @@
+[Unit]
+Description=MyVirt VPN routing for VM networks (kill switch, set up before VMs start)
+Documentation=file:///opt/myvirt/app/README.md
+# The routing rule of each VPN VM network (and its blackhole fallback) must exist
+# before libvirt starts the networks and autostarts VMs – otherwise a VM could
+# reach the internet past the VPN while the tunnel is not up yet.
+Before=libvirtd.service virtqemud.service virtnetworkd.service libvirt-guests.service
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 /opt/myvirt/app/helpers/myvirt-netcfg.py vpn-routes
+Environment=PYTHONDONTWRITEBYTECODE=1
+
+[Install]
+WantedBy=multi-user.target

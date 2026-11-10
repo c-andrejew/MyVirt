@@ -1,0 +1,11 @@
+[Unit]
+Description=MyVirt network helper trigger (bridge / WireGuard requests from the web interface)
+
+[Path]
+# The unprivileged web service writes these files; the root helper consumes them.
+PathExists=/var/lib/myvirt/netcfg/request.json
+PathExists=/var/lib/myvirt/netcfg/wg-status.req
+Unit=myvirt-netcfg.service
+
+[Install]
+WantedBy=multi-user.target

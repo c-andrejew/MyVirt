@@ -1,0 +1,16 @@
+[Unit]
+Description=MyVirt network helper (host bridges and WireGuard, with automatic rollback)
+Documentation=file:///opt/myvirt/app/README.md
+# Also runs once at boot: a network change that was never confirmed (e.g. the
+# server restarted during the 2-minute check) is rolled back then.
+After=systemd-networkd.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/myvirt/app/helpers/myvirt-netcfg.py
+# netplan apply + up to 2 minutes waiting for the browser's confirmation
+TimeoutStartSec=600
+Environment=PYTHONDONTWRITEBYTECODE=1
+
+[Install]
+WantedBy=multi-user.target

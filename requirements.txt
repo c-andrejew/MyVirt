@@ -1,0 +1,6 @@
+# All permissively licensed (MIT / BSD-3-Clause). libvirt bindings come from
+# the Ubuntu package python3-libvirt (LGPL-2.1+) via --system-site-packages.
+fastapi>=0.110,<1.0
+uvicorn>=0.29,<1.0
+websockets>=12,<16
+psutil>=5.9,<8
