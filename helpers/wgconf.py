@@ -16,6 +16,7 @@ import re
 
 MAX_SIZE = 16384
 MAX_PEERS = 64
+DEFAULT_KEEPALIVE = 25   # seconds; used when a peer has none (or "0"/"off")
 NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,14}$")   # interface name (max 15 chars)
 _HOST_RE = re.compile(r"^(?=.{1,253}$)([A-Za-z0-9_]([A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?\.)*"
                       r"[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
@@ -225,7 +226,7 @@ def render(conf: dict, *, name: str, table: int, subnet: str) -> str:
 
     The tunnel is only for the VM network `subnet`: the host gets no routes and no
     DNS change (Table = off, addresses as /32). PostUp puts the AllowedIPs routes
-    into the VM network's own routing table; the rule "from <subnet> lookup <table>"
+    into the VM network's own routing table; the rule "from <subnet> iif <bridge> lookup <table>"
     and blackhole fallbacks in that table are managed by the helper (they must also
     exist while the tunnel is down – that is the kill switch).
     All values below are validated (keys, IPs, numbers) – safe in the shell lines."""
@@ -250,8 +251,10 @@ def render(conf: dict, *, name: str, table: int, subnet: str) -> str:
         lines.append(f"AllowedIPs = {', '.join(p['AllowedIPs'])}")
         if "Endpoint" in p:
             lines.append(f"Endpoint = {p['Endpoint']}")
-        if p.get("PersistentKeepalive"):
-            lines.append(f"PersistentKeepalive = {p['PersistentKeepalive']}")
+        # WireGuard only talks to the server when there is traffic: without a keepalive
+        # the tunnel stays silent (no handshake) until a VM sends something, and the
+        # server's NAT mapping expires during pauses. Always keep it alive.
+        lines.append(f"PersistentKeepalive = {p.get('PersistentKeepalive') or DEFAULT_KEEPALIVE}")
     return "\n".join(lines) + "\n"
 
 

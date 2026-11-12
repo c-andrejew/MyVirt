@@ -616,8 +616,10 @@ def do_remove(req: dict) -> None:
 
 # ---------------------------------------------------------------- WireGuard (VM networks)
 # Each connection <name> gets a libvirt NAT network "vpn-<name>" (bridge mvpn<idx>,
-# subnet 10.250.<n>.0/24). Only traffic FROM that subnet uses the tunnel:
-#   ip rule  from <subnet> lookup <52000+idx>  (pref 5200+idx)        – helper, always
+# subnet 10.250.<n>.0/24). Only traffic the VMs send (from that subnet, arriving on
+# the bridge) uses the tunnel – the host's own replies from the gateway address
+# (dnsmasq DNS, ping) stay local:
+#   ip rule  from <subnet> iif mvpn<idx> lookup <52000+idx>  (pref 5200+idx) – helper, always
 #   table:   <AllowedIPs> blackhole, metric max                       – helper, always (kill switch)
 #            <AllowedIPs> dev <name>                                  – wg-quick PostUp, while up
 # The host itself is not affected (Table = off, /32 addresses, no DNS change).
@@ -643,6 +645,10 @@ def wg_conf_path(name: str) -> str:
 
 def vpn_net_name(name: str) -> str:
     return f"vpn-{name}"
+
+
+def vpn_bridge(info: dict) -> str:
+    return f"mvpn{info['idx']}"
 
 
 def wg_managed() -> dict:
@@ -759,7 +765,7 @@ def vpn_network_xml(name: str, info: dict) -> str:
     root = ET.Element("network")
     ET.SubElement(root, "name").text = vpn_net_name(name)
     ET.SubElement(root, "forward", mode="nat")
-    ET.SubElement(root, "bridge", name=f"mvpn{info['idx']}", stp="on", delay="0")
+    ET.SubElement(root, "bridge", name=vpn_bridge(info), stp="on", delay="0")
     ET.SubElement(root, "mtu", size=str(mtu))
     ip = ET.SubElement(root, "ip", address=str(net[1]), netmask=str(net.netmask))
     dhcp = ET.SubElement(ip, "dhcp")
@@ -821,28 +827,69 @@ def vpn_routing(info: dict, present: bool = True) -> None:
                                         or "[]") if r.get("priority") == pref]
     except ValueError:
         rules = []
-    ok = (len(rules) == 1 and rules[0].get("src") == str(net.network_address)
-          and rules[0].get("srclen") == net.prefixlen and str(rules[0].get("table")) == str(table))
-    if present and ok:
-        pass  # already right – never remove it, not even for a moment
-    else:
+    if not present:
         for _ in range(8):  # remove ours (and duplicates)
             if run(["ip", "rule", "del", "pref", str(pref)], quiet=True).returncode != 0:
                 break
-    if not present:
         run(["ip", "route", "flush", "table", str(table)], quiet=True)
         return
-    if not ok:
-        run(["ip", "rule", "add", "from", info["subnet"], "lookup", str(table), "pref", str(pref)])
+    # blackholes first: a rule pointing at an empty table would let VM traffic fall through to main
     for r in info["summary"]["routes"]:
         run(["ip", "route", "replace", "blackhole", r, "table", str(table), "metric", str(BLACKHOLE_METRIC)],
             quiet=True)
+    # iif: the bridge may not exist yet (at boot) – the rule then waits for it, still in place
+    right = {"src": str(net.network_address), "srclen": net.prefixlen, "iif": vpn_bridge(info),
+             "table": str(table)}
+    good = [r for r in rules if all(str(r.get(k)) == str(v) for k, v in right.items())]
+    if len(good) == 1 and len(rules) == 1:
+        return  # already right – never remove it, not even for a moment
+    # add the right rule before removing stale ones (e.g. without iif, MyVirt < 1.3.1), so the
+    # subnet is never without a rule. Same-pref rules are matched in insertion order, so a
+    # delete by a stale rule's own selectors hits that older rule, not the new one.
+    run(["ip", "rule", "add", "from", info["subnet"], "iif", vpn_bridge(info),
+         "lookup", str(table), "pref", str(pref)])
+    for r in rules:
+        sel = ["ip", "rule", "del", "pref", str(pref)]
+        if r.get("src") and r.get("src") != "all":
+            sel += ["from", f"{r['src']}/{r.get('srclen', 32)}"]
+        if r.get("iif"):
+            sel += ["iif", r["iif"]]
+        if r.get("table"):
+            sel += ["lookup", str(r["table"])]
+        run(sel, quiet=True)
 
 
 def ensure_all_vpn_routing() -> None:
     for info in wg_managed().values():
         if info.get("subnet") and info.get("idx") is not None:
             vpn_routing(info)
+
+
+def wg_add_keepalive() -> None:
+    """Configs written before 1.3.1 have no PersistentKeepalive when the imported file had
+    none: WireGuard then never contacts the server until a VM sends traffic (the
+    connection shows "no answer from the VPN server"). Add it to the file and, if the
+    tunnel is up, to the live interface (which sends a keepalive at once)."""
+    for name in wg_managed():
+        path = wg_conf_path(name)
+        text = read_file(path)
+        if not text.startswith("# Managed by MyVirt"):
+            continue
+        # written by wgconf.render(): blocks separated by blank lines, one "[Peer]" block
+        # per peer, keepalive only written when set (never "0")
+        blocks, add = text.split("\n\n"), []
+        for i, b in enumerate(blocks):
+            m = re.search(r"^PublicKey = (\S+)$", b, re.M)
+            if b.startswith("[Peer]") and m and "\nPersistentKeepalive = " not in b:
+                blocks[i] = b + f"\nPersistentKeepalive = {wgconf.DEFAULT_KEEPALIVE}"
+                add.append(m.group(1))
+        if not add:
+            continue
+        write_file(path, "\n\n".join(blocks) + "\n", 0o600)
+        log(f"{name}: added PersistentKeepalive = {wgconf.DEFAULT_KEEPALIVE}")
+        if os.path.lexists(sysnet(name)):
+            for key in add:
+                run(["wg", "set", name, "peer", key, "persistent-keepalive", str(wgconf.DEFAULT_KEEPALIVE)])
 
 
 # ---- transactions
@@ -1130,8 +1177,9 @@ def adopt_identity(wait: float = 40) -> int:
 def main() -> int:
     if sys.argv[1:] == ["adopt-identity"]:
         return adopt_identity()
-    if sys.argv[1:] == ["vpn-routes"]:  # myvirt-vpnroutes.service, at boot before libvirt
+    if sys.argv[1:] == ["vpn-routes"]:  # myvirt-vpnroutes.service, at boot before libvirt and on update
         ensure_all_vpn_routing()
+        wg_add_keepalive()
         return 0
     os.makedirs(P(STATE_DIR), mode=0o755, exist_ok=True)
     if not os.path.exists(P(STATE_DIR + "/state.json")):
