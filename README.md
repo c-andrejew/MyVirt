@@ -172,3 +172,9 @@ Browser ──HTTPS :8006──► uvicorn + FastAPI (python -m myvirt, systemd:
 sudo bash uninstall.sh          # removes the service and app; VMs and disks stay
 sudo bash uninstall.sh --purge  # also deletes /etc/myvirt and /var/lib/myvirt (ISOs + disks!)
 ```
+## Update
+myvirt-new
+
+sudo bash update.sh
+
+cd ~ && rm -rf myvirt && mv myvirt-new myvirt # cleanup
