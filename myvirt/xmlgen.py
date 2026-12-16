@@ -137,10 +137,14 @@ def domain_xml(*, name: str, vcpus: int, memory_mb: int, os_type: str, firmware:
         os_el.set("firmware", "efi")
     sub(os_el, "type", "hvm", arch="x86_64", machine="q35")
     if firmware in ("uefi", "uefi-secure"):
+        # libvirt picks the firmware from the distribution's descriptors. Secure Boot is
+        # switched off by enrolling no keys – NOT by asking for "secure-boot=no": on
+        # Ubuntu every normal OVMF build supports Secure Boot, so that request only
+        # matches OVMF.amdsev.fd (AMD SEV, stateless), which AppArmor refuses to load.
         fw = sub(os_el, "firmware")
-        secure = "yes" if firmware == "uefi-secure" else "no"
-        sub(fw, "feature", enabled=secure, name="secure-boot")
-        sub(fw, "feature", enabled=secure, name="enrolled-keys")
+        if firmware == "uefi-secure":
+            sub(fw, "feature", enabled="yes", name="secure-boot")
+        sub(fw, "feature", enabled="yes" if firmware == "uefi-secure" else "no", name="enrolled-keys")
 
     feats = sub(dom, "features")
     sub(feats, "acpi")

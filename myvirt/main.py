@@ -43,6 +43,11 @@ def _libvirt_setup() -> None:
         storage.cleanup_provisional()
     except Exception:  # noqa: BLE001
         log.exception("cleanup of unfinished volumes failed")
+    try:
+        for name in vms.repair_firmware():
+            log.info("%s: unusable UEFI firmware (AMD SEV build) replaced – the VM can start again", name)
+    except Exception:  # noqa: BLE001
+        log.exception("UEFI firmware repair failed")
 
 
 @asynccontextmanager

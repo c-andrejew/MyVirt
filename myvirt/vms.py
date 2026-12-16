@@ -1,6 +1,7 @@
 """Virtual machine API: list/create/delete, power, hardware and options."""
 import copy
 import functools
+import logging
 import os
 import re
 import threading
@@ -15,6 +16,7 @@ from pydantic import BaseModel, Field
 from . import config, db, devices, isos, lv, metrics, network, storage, tasks, xmlgen
 
 router = APIRouter(prefix="/api/vms", tags=["vms"])
+log = logging.getLogger("myvirt.vms")
 
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
 MAC_RE = re.compile(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$")
@@ -102,11 +104,55 @@ def _firmware(root: ET.Element) -> str:
     efi = os_el.get("firmware") == "efi" or (loader is not None and loader.get("type") == "pflash")
     if not efi:
         return "bios"
-    secure = loader is not None and loader.get("secure") == "yes"
-    for f in os_el.findall("./firmware/feature"):
-        if f.get("name") == "secure-boot" and f.get("enabled") == "yes":
-            secure = True
+    feats = {f.get("name"): f.get("enabled") for f in os_el.findall("./firmware/feature")}
+    if feats:
+        # Secure Boot is enforced only with enrolled keys. loader secure="yes" alone just
+        # means SMM-protected flash, which libvirt sets for every Secure-Boot-capable build.
+        secure = feats.get("enrolled-keys") == "yes" or (
+            "enrolled-keys" not in feats and feats.get("secure-boot") == "yes")
+    else:
+        secure = loader is not None and loader.get("secure") == "yes"
     return "uefi-secure" if secure else "uefi"
+
+
+_UNUSABLE_FW = re.compile(r"amdsev|inteltdx|tdx", re.I)
+
+
+def repair_firmware() -> list[str]:
+    """MyVirt < 1.3.2 asked libvirt for UEFI with "secure-boot=no", which on Ubuntu
+    selects OVMF.amdsev.fd – AppArmor refuses it and the VM cannot start ("cannot load
+    AppArmor profile"). Let libvirt pick the firmware again with the request VMs get
+    now (no enrolled keys). Only touches VMs without AMD SEV / Intel TDX configured.
+    Returns the names of the repaired VMs."""
+    fixed = []
+    for dom in lv.conn().listAllDomains(0):
+        try:
+            root = lv.xml(dom, inactive=True)
+            os_el = root.find("./os")
+            loader = os_el.find("./loader") if os_el is not None else None
+            if loader is None or root.find("./launchSecurity") is not None:
+                continue
+            if not (loader.get("stateless") == "yes" or _UNUSABLE_FW.search(loader.text or "")):
+                continue
+            for el in os_el.findall("./loader") + os_el.findall("./nvram"):
+                os_el.remove(el)
+            os_el.set("firmware", "efi")
+            fw = os_el.find("./firmware")
+            if fw is None:
+                fw = ET.Element("firmware")
+                os_el.insert(1, fw)
+            for f in fw.findall("./feature"):
+                if f.get("name") == "secure-boot" and f.get("enabled") == "no":
+                    fw.remove(f)
+            if not any(f.get("name") == "enrolled-keys" for f in fw.findall("./feature")):
+                ET.SubElement(fw, "feature", enabled="no", name="enrolled-keys")
+            _redefine(root)
+            fixed.append(dom.name())
+            db.log_event("vm_firmware_repaired", name=dom.name(),
+                         detail=f"replaced unusable UEFI firmware {loader.text}")
+        except libvirt.libvirtError as e:
+            log.warning("firmware repair of %s failed: %s", dom.name(), e)
+    return fixed
 
 
 def _hotplug_unsupported(e: libvirt.libvirtError) -> bool:
