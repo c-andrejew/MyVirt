@@ -1,0 +1,16 @@
+[Unit]
+Description=MyVirt firewall and routes for virtual networks (before VMs start)
+Documentation=file:///opt/myvirt/app/README.md
+# A network must never be up without its rules, so they are loaded before libvirt
+# and Incus start networks, VMs and containers.
+Before=libvirtd.service virtqemud.service virtnetworkd.service libvirt-guests.service incus.service incus-startup.service
+After=local-fs.target nftables.service ufw.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 /opt/myvirt/app/helpers/myvirt-agent.py restore
+Environment=PYTHONDONTWRITEBYTECODE=1
+
+[Install]
+WantedBy=multi-user.target

@@ -1,6 +1,7 @@
-// MyVirt console – connects noVNC to /api/vms/<uuid>/vnc
+// MyVirt console – connects noVNC to /api/vms/<uuid>/vnc (of this or of a linked server)
 const params = new URLSearchParams(location.search);
-const uuid = params.get('vm');
+const uuid = params.get('vm'), node = params.get('node') || '';
+const base = `/api/${node ? `nodes/${encodeURIComponent(node)}/p/` : ''}vms/${encodeURIComponent(uuid || '')}`;
 const $ = s => document.querySelector(s);
 const overlay = $('#overlay'), ovMsg = $('#ov-msg'), ovActions = $('#ov-actions');
 
@@ -38,7 +39,7 @@ function show(msg, actions = []) {
 
 async function refreshVM() {
   try {
-    vm = await api('GET', `/api/vms/${uuid}`);
+    vm = await api('GET', base);
     $('#vm-name').textContent = vm.name;
     document.title = `${vm.name} – Console`;
     $('#st-dot').className = 'dot ' + vm.state;
@@ -48,7 +49,7 @@ async function refreshVM() {
 }
 
 async function startVM() {
-  try { await api('POST', `/api/vms/${uuid}/power/start`); show('Starting VM…'); setTimeout(connect, 1500); }
+  try { await api('POST', `${base}/power/start`); show('Starting VM…'); setTimeout(connect, 1500); }
   catch (e) { show('Could not start: ' + e.message, [['Retry', startVM]]); }
 }
 
@@ -69,7 +70,7 @@ async function connect() {
     return;
   }
   show('Connecting…');
-  const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/vms/${uuid}/vnc`;
+  const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${base}/vnc`;
   rfb = new RFB($('#screen'), url, { wsProtocols: ['binary'] });
   rfb.scaleViewport = scaleFit;
   rfb.clipViewport = !scaleFit;

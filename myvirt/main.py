@@ -13,8 +13,8 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import (__version__, auth, config, console, db, devices, hostnet, isos, lv, metrics,
-               network, storage, tasks, vms)
+from . import (__version__, auth, backups, config, console, containers, db, devices, hostnet, isos, lv,
+               metrics, network, nodes, storage, tasks, transfer, vms)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("myvirt")
@@ -43,6 +43,10 @@ def _libvirt_setup() -> None:
         storage.cleanup_provisional()
     except Exception:  # noqa: BLE001
         log.exception("cleanup of unfinished volumes failed")
+    network.start()
+    containers.start()
+    backups.start()
+    nodes.start()
     try:
         for name in vms.repair_firmware():
             log.info("%s: unusable UEFI firmware (AMD SEV build) replaced – the VM can start again", name)
@@ -78,6 +82,11 @@ async def libvirt_error(_req: Request, exc: libvirt.libvirtError):
     return JSONResponse(status_code=400, content={"detail": exc.get_error_message() or str(exc)})
 
 
+@app.exception_handler(containers.incus.IncusError)
+async def incus_error(_req: Request, exc):
+    return JSONResponse(status_code=exc.code if exc.code in (404, 409, 503, 504) else 400, content={"detail": str(exc)})
+
+
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
     resp = await call_next(request)
@@ -86,6 +95,8 @@ async def security_headers(request: Request, call_next):
     resp.headers.setdefault("Referrer-Policy", "same-origin")
     if request.url.path.startswith("/api/"):
         resp.headers.setdefault("Cache-Control", "no-store")
+    elif not request.url.path.startswith(("/novnc/", "/xterm/")):
+        resp.headers.setdefault("Cache-Control", "no-cache")  # after an update never mix old and new files
     return resp
 
 
@@ -93,9 +104,16 @@ async def security_headers(request: Request, call_next):
 protected = [Depends(auth.require_user)]
 app.include_router(auth.router)
 for r in (vms.router, storage.router, isos.router, devices.router, network.router,
-          hostnet.router, metrics.router, tasks.router):
+          network.guest_router, hostnet.router, metrics.router, tasks.router, backups.router,
+          containers.router, transfer.router):
     app.include_router(r, dependencies=protected)
 app.include_router(console.router)
+app.include_router(containers.ws_router)
+# before nodes.router: /api/nodes/peer/… must not be taken for a server id
+app.include_router(nodes.peer_router)
+app.include_router(transfer.ws_router)
+app.include_router(nodes.ws_router)
+app.include_router(nodes.router, dependencies=protected)
 
 
 def _os_pretty() -> str:
@@ -140,6 +158,8 @@ def dashboard():
         detail = getattr(e, "detail", None) or (e.get_error_message() if hasattr(e, "get_error_message") else str(e))
         problems.append(f"libvirt is not reachable – VMs cannot be shown or managed right now ({detail}). "
                         "Check: systemctl status libvirtd")
+    vm_list += containers.summaries()
+    problems += backups.problems()
     events = db.query("SELECT ts, name, kind, detail FROM events ORDER BY ts DESC LIMIT 25")
     running = [v for v in vm_list if v["state"] == "running"]
     return {
@@ -167,6 +187,7 @@ def dashboard():
             "total": len(vm_list),
             "running": len(running),
             "stopped": len([v for v in vm_list if v["state"] == "stopped"]),
+            "containers": len([v for v in vm_list if v.get("type") == "ct"]),
             "vcpus_allocated": sum(v["vcpus"] for v in running),
             "mem_allocated": sum(v["memory_mb"] for v in running) * 1024 * 1024,
             "list": vm_list,
@@ -181,6 +202,8 @@ def dashboard():
 # ------------------------------------------------------------------ static web UI
 if config.NOVNC_DIR.is_dir():
     app.mount("/novnc", StaticFiles(directory=str(config.NOVNC_DIR)), name="novnc")
+if config.XTERM_DIR.is_dir():
+    app.mount("/xterm", StaticFiles(directory=str(config.XTERM_DIR)), name="xterm")
 
 
 @app.get("/", include_in_schema=False)
@@ -191,6 +214,11 @@ def index():
 @app.get("/console", include_in_schema=False)
 def console_page():
     return FileResponse(config.WEB_DIR / "console.html")
+
+
+@app.get("/terminal", include_in_schema=False)
+def terminal_page():
+    return FileResponse(config.WEB_DIR / "terminal.html")
 
 
 @app.get("/login", include_in_schema=False)

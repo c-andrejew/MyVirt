@@ -22,6 +22,8 @@ SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # files that belong to an installed version (restored by --rollback)
 VERSION_FILES=(opt/myvirt/app etc/systemd/system/myvirt.service etc/systemd/system/myvirt-netcfg.service
                etc/systemd/system/myvirt-netcfg.path etc/systemd/system/myvirt-vpnroutes.service
+               etc/systemd/system/myvirt-agent.socket etc/systemd/system/myvirt-agent@.service
+               etc/systemd/system/myvirt-firewall.service
                usr/local/bin/myvirt-admin)
 
 if [[ -t 1 ]]; then
@@ -50,6 +52,10 @@ require_installed() {
 network_change_running() {
   local st=/var/lib/myvirt-netcfg/state.json
   [[ -f $st ]] && grep -Eq '"state": "(working|waiting_confirm)"' "$st"
+}
+
+agent_busy() {   # a backup, restore or VM transfer is running
+  systemctl list-units --no-legend --state=running 'myvirt-agent@*' 2>/dev/null | grep -q .
 }
 
 # ----------------------------------------------------------------------- backup
@@ -94,6 +100,10 @@ do_update() {
   [[ $old == "$new" ]] && note "Same version – the files are installed again (repairs a broken installation)."
   if network_change_running; then
     die "A network change (bridge or WireGuard) is running right now (Network page). Wait until it has finished, then update."
+  fi
+
+  if agent_busy; then
+    die "A backup, restore or VM transfer is running (Tasks page). Wait until it has finished, then update."
   fi
 
   # Files copied from Windows can get Windows line endings, which break bash scripts.
@@ -142,8 +152,15 @@ do_rollback() {
 
   ts=$(date +%Y%m%d-%H%M%S)
   systemctl stop myvirt.service || true
+  # versions before 2.0 do not know MyVirt's firewall table: give the networks back to libvirt
+  if ! tar -tzf "$last" "etc/systemd/system/myvirt-firewall.service" >/dev/null 2>&1 \
+      && [[ -f $APP_DIR/helpers/myvirt-agent.py ]]; then
+    python3 "$APP_DIR/helpers/myvirt-agent.py" legacy || true
+    note "Virtual networks are plain libvirt networks again (port forwards and firewall rules are off)."
+  fi
   # helper units that did not exist in the old version are removed
-  for u in myvirt-netcfg.path myvirt-netcfg.service myvirt-vpnroutes.service; do
+  for u in myvirt-netcfg.path myvirt-netcfg.service myvirt-vpnroutes.service \
+           myvirt-agent.socket myvirt-agent@.service myvirt-firewall.service; do
     if ! tar -tzf "$last" "etc/systemd/system/$u" >/dev/null 2>&1; then
       systemctl disable --now "$u" 2>/dev/null || true
       rm -f "/etc/systemd/system/$u"
@@ -177,7 +194,7 @@ main() {
     case $arg in
       -y|--yes) ASSUME_YES=1 ;;
       --rollback) mode=rollback ;;
-      -h|--help) sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+      -h|--help) sed -n '2,11p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
       *) die "Unknown option: $arg (use --help)" ;;
     esac
   done

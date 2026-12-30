@@ -75,6 +75,7 @@ h3 { font-size: 14px; }
 }
 .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 17px; letter-spacing: .2px; flex: none; }
 .brand svg { width: 26px; height: 26px; }
+.topbar .node.remote { color: var(--accent); font-weight: 600; }
 .topbar .node { color: var(--muted); font-size: 13px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sidebar { background: var(--panel); border-right: 1px solid var(--border); overflow-y: auto; padding: 10px 8px 20px; }
 .main { overflow-y: auto; padding: 20px 24px 40px; min-width: 0; }
@@ -88,6 +89,10 @@ h3 { font-size: 14px; }
 .nav a .ico { width: 16px; height: 16px; flex: none; opacity: .8; }
 .nav a .meta { margin-left: auto; color: var(--muted); font-size: 11px; }
 .nav .vm-link { padding-left: 14px; }
+.nav a .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nav a .meta { flex: none; }
+.nav a.current { background: var(--panel-2); font-weight: 600; }
+.nav-group { font-size: 12px; font-weight: 600; color: var(--muted); padding: 6px 12px 2px; }
 .menu-btn { display: none; }
 
 @media (max-width: 860px) {
@@ -152,6 +157,7 @@ table.tbl { width: 100%; border-collapse: collapse; }
 .tbl tr.clickable { cursor: pointer; }
 .tbl tr.clickable:hover td { background: var(--panel-2); }
 .tbl td.actions { text-align: right; white-space: nowrap; }
+.tbl tr.off td:not(:first-child):not(.actions) { opacity: .5; }
 .empty { padding: 28px; text-align: center; color: var(--muted); }
 
 /* ---------- buttons & forms */
@@ -167,9 +173,12 @@ button.primary:hover { background: var(--accent-2); }
 button.danger { color: var(--bad); }
 button.danger.solid { background: var(--bad); border-color: var(--bad); color: #fff; }
 button.ok { color: var(--ok); }
-button.sm { height: 26px; padding: 0 8px; font-size: 12px; }
+button.sm, .btn.sm { height: 26px; padding: 0 8px; font-size: 12px; }
 button.icon { width: 32px; padding: 0; }
-button svg { width: 15px; height: 15px; }
+button.sm.icon { width: 26px; }
+button svg, h1 svg, h3 svg, td svg { width: 15px; height: 15px; }
+h3 svg, td svg { vertical-align: -2px; }
+h1 svg { width: 20px; height: 20px; }
 .btn-group { display: inline-flex; }
 .btn-group > button { border-radius: 0; margin-left: -1px; }
 .btn-group > button:first-child { border-radius: 6px 0 0 6px; margin-left: 0; }
@@ -186,9 +195,21 @@ input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--accent); }
 label.check { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .field { display: flex; flex-direction: column; gap: 5px; }
 .field > span { font-size: 12.5px; font-weight: 600; color: var(--muted); }
-.field .hint { font-size: 12px; color: var(--muted); }
+.hint { font-size: 12px; color: var(--muted); }
 .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px 16px; }
 .form-grid .full { grid-column: 1 / -1; }
+label.check > span { min-width: 0; }
+label.check input { flex: none; }
+.form-grid label.check { align-self: start; align-items: flex-start; }
+.form-grid label.check input { margin-top: 2px; }
+.check-list { display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow-y: auto; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; }
+.check-list.inline { flex-direction: row; flex-wrap: wrap; gap: 8px 18px; }
+.choice { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; }
+.choice .opt { display: flex; align-items: flex-start; gap: 10px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius); cursor: pointer; }
+.choice .opt input { width: 16px; height: 16px; margin-top: 2px; flex: none; accent-color: var(--accent); }
+.choice .opt svg { width: 16px; height: 16px; vertical-align: -3px; }
+.choice .opt small { display: block; margin-top: 3px; color: var(--muted); font-size: 12px; }
+.choice .opt.on { border-color: var(--accent); background: var(--accent-soft); }
 
 /* ---------- tabs */
 .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); margin-bottom: 16px; overflow-x: auto; }

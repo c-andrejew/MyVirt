@@ -1,0 +1,18 @@
+[Unit]
+Description=MyVirt agent (firewall, backup and drive operations)
+Documentation=file:///opt/myvirt/app/README.md
+CollectMode=inactive-or-failed
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /opt/myvirt/app/helpers/myvirt-agent.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+SyslogIdentifier=myvirt-agent
+Environment=PYTHONDONTWRITEBYTECODE=1
+# backups must not slow down the VMs
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+UMask=0077

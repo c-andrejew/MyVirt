@@ -1,14 +1,18 @@
 """Host device discovery (USB / PCI) for passthrough."""
 import functools
+import glob
+import json
 import os
+import re
 import socket
+import subprocess
 import xml.etree.ElementTree as ET
 
 import libvirt
 import psutil
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 
-from . import lv
+from . import agent, db, lv
 
 router = APIRouter(prefix="/api/host", tags=["host-devices"])
 
@@ -34,12 +38,12 @@ def _read(path: str) -> str:
 @functools.lru_cache(maxsize=512)
 def _pci_ids_name(vendor: str, device: str) -> str:
     """Look up vendor/device names in the system pci.ids database if present."""
-    for db in ("/usr/share/misc/pci.ids", "/usr/share/hwdata/pci.ids"):
-        if not os.path.exists(db):
+    for path in ("/usr/share/misc/pci.ids", "/usr/share/hwdata/pci.ids"):
+        if not os.path.exists(path):
             continue
         vname = dname = ""
         try:
-            with open(db, encoding="utf-8", errors="replace") as f:
+            with open(path, encoding="utf-8", errors="replace") as f:
                 in_vendor = False
                 for line in f:
                     if line.startswith("#") or not line.strip():
@@ -163,8 +167,8 @@ def _iface_in_use(name: str, addrs: dict, default: set[str]) -> bool:
 
 
 def _block_names_in_use() -> set[str]:
-    """Kernel names (sda1, nvme0n1p2, dm-0 …) of mounted and swap devices plus
-    everything they are built on (LVM, RAID, LUKS)."""
+    """Kernel names (sda1, nvme0n1p2, dm-0 …) of mounted and swap devices plus everything
+    they are built on (LVM, RAID, LUKS, the other disks of a btrfs or ZFS pool, whole disks)."""
     devs = [p.device for p in psutil.disk_partitions(all=False)]
     try:
         with open("/proc/swaps") as f:
@@ -172,12 +176,18 @@ def _block_names_in_use() -> set[str]:
     except OSError:
         pass
     queue = [os.path.basename(os.path.realpath(d)) for d in devs if d.startswith("/dev/")]
+    # a file system on several disks is mounted under the name of just one of them
+    queue += [os.path.basename(p) for p in glob.glob("/sys/fs/btrfs/*/devices/*")]
+    if glob.glob("/proc/spl/kstat/zfs/*/"):  # imported ZFS pools
+        queue += [x["kname"] for d in lsblk("KNAME,FSTYPE") for x in _tree(d) if x.get("fstype") == "zfs_member"]
     names: set[str] = set()
     while queue:
         n = queue.pop()
         if n in names or not os.path.exists(f"/sys/class/block/{n}"):
             continue
         names.add(n)
+        if os.path.exists(f"/sys/class/block/{n}/partition"):  # sda1 -> sda
+            queue.append(os.path.basename(os.path.dirname(os.path.realpath(f"/sys/class/block/{n}"))))
         slaves = f"/sys/class/block/{n}/slaves"
         if os.path.isdir(slaves):
             queue.extend(os.listdir(slaves))
@@ -240,6 +250,115 @@ def pci_devices() -> list[dict]:
     return out
 
 
+# ---------------------------------------------------------------- physical disks
+# A whole disk (SATA, SAS, USB or NVMe) can be handed to a VM as a block device. The
+# guest sees its real content, and unlike PCI passthrough this needs no IOMMU.
+
+BY_ID = "/dev/disk/by-id"
+DISK_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:+=@-]{2,200}$")
+_MEMBER_OF = {"LVM2_member": "LVM", "linux_raid_member": "software RAID", "zfs_member": "ZFS",
+              "ddf_raid_member": "RAID", "isw_raid_member": "RAID", "ceph_bluestore": "Ceph"}
+_PCI_IN_PATH = re.compile(r"/([0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7])/")
+
+
+def _disk_ids() -> dict[str, str]:
+    """Kernel name (sda, nvme0n1) -> its most readable permanent name below /dev/disk/by-id."""
+    found: dict[str, list[str]] = {}
+    try:
+        names = os.listdir(BY_ID)
+    except OSError:
+        return {}
+    for n in names:
+        if DISK_ID_RE.match(n) and not re.search(r"-part\d+$", n):
+            found.setdefault(os.path.basename(os.path.realpath(os.path.join(BY_ID, n))), []).append(n)
+
+    def rank(n: str):  # names with model + serial number first, bare numbers last
+        kinds = ("ata-", "nvme-", "usb-", "virtio-", "scsi-", "")
+        bare = n.startswith(("wwn-", "nvme-eui.", "nvme-nvme.", "nvme-uuid."))
+        return bare, next(i for i, k in enumerate(kinds) if n.startswith(k)), len(n), n
+    return {k: min(v, key=rank) for k, v in found.items()}
+
+
+def lsblk(cols: str) -> list[dict]:
+    """Disks with their partitions etc. as "children" (lsblk nests them only if NAME is asked for)."""
+    try:
+        r = subprocess.run(["lsblk", "-J", "-b", "-o", "NAME," + cols], capture_output=True, text=True, timeout=15,
+                           env={**os.environ, "LC_ALL": "C.UTF-8"})
+        return json.loads(r.stdout)["blockdevices"]
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        return []
+
+
+def _tree(d: dict):
+    yield d
+    for c in d.get("children") or []:
+        yield from _tree(c)
+
+
+def physical_disks() -> list[dict]:
+    """Every disk of this server with its content and why it can (not) be given to a VM."""
+    ids, busy, out = _disk_ids(), _block_names_in_use(), []
+    assigned: dict[str, list[str]] = {}
+    for path, vms in lv.disk_paths_in_use().items():
+        if path.startswith("/dev/"):
+            assigned.setdefault(os.path.basename(os.path.realpath(path)), []).extend(vms)
+
+    targets = {t["uuid"]: t["name"] for t in db.scan("target:").values() if t.get("uuid")}
+
+    try:  # read from the disks themselves; udev's notes can be outdated
+        real = agent.call("disks.scan", timeout=60)["signatures"]
+    except HTTPException:
+        real = {}
+
+    for d in lsblk("KNAME,TYPE,SIZE,MODEL,SERIAL,TRAN,ROTA,RM,RO,FSTYPE,LABEL,UUID"):
+        name = d.get("kname") or ""
+        if d.get("type") != "disk" or not d.get("size") or name.startswith(("zram", "ram", "nbd", "loop", "rbd")):
+            continue
+        for x in _tree(d):
+            if x["kname"] in real:
+                x.update(fstype=real[x["kname"]]["type"], label=real[x["kname"]]["label"] or x.get("label"))
+        parts = [x for x in _tree(d) if x is not d]
+        reasons = []
+        if any(x["kname"] in busy for x in _tree(d)):
+            reasons.append("holds file systems this server is using")
+        for x in _tree(d):
+            member = _MEMBER_OF.get(x.get("fstype") or "")
+            if member and f"is part of {member}" not in reasons:
+                reasons.append(f"is part of {member}")
+            if not member and x.get("type") in ("part", "disk") and os.path.isdir(f"/sys/class/block/{x['kname']}/holders") \
+                    and os.listdir(f"/sys/class/block/{x['kname']}/holders") and not reasons:
+                reasons.append("is used by this server")
+        reasons += [f"is the backup target '{targets[x['uuid']]}'" for x in _tree(d) if x.get("uuid") in targets]
+        if d.get("ro"):
+            reasons.append("is read-only")
+        if name not in ids:
+            reasons.append("has no permanent name (serial number), so it could be mixed up with another disk")
+        pci = _PCI_IN_PATH.findall(os.path.realpath(f"/sys/class/block/{name}") + "/")
+        content = [{"name": x["kname"], "size": x.get("size"), "fstype": x.get("fstype") or "", "label": x.get("label") or ""}
+                   for x in (parts or ([d] if d.get("fstype") else [])) if x.get("type") in ("part", "disk")]
+        out.append({
+            "name": name, "id": ids.get(name), "size": d["size"], "model": (d.get("model") or "").strip() or "Disk",
+            "serial": (d.get("serial") or "").strip(), "tran": d.get("tran") or "", "ssd": not d.get("rota"),
+            "removable": bool(d.get("rm")) or d.get("tran") == "usb", "content": content,
+            "pci": pci[-1] if pci and (d.get("tran") == "nvme" or name.startswith("nvme")) else None,
+            "blocked": reasons, "assigned_to": sorted(set(assigned.get(name, []))),
+        })
+    out.sort(key=lambda x: (bool(x["blocked"]), x["name"]))
+    return out
+
+
+def find_disk(disk_id: str) -> dict:
+    """The free physical disk with this permanent name, or an HTTP error that says why not."""
+    d = next((x for x in physical_disks() if x["id"] == disk_id), None)
+    if not d:
+        raise HTTPException(404, "This disk is not connected to the server")
+    if d["blocked"]:
+        raise HTTPException(409, f"{d['model']} ({d['name']}) cannot be passed through: it {' and '.join(d['blocked'])}")
+    if d["assigned_to"]:
+        raise HTTPException(409, f"{d['model']} is already assigned to {', '.join(d['assigned_to'])}")
+    return d
+
+
 def iommu_enabled() -> bool:
     g = "/sys/kernel/iommu_groups"
     return os.path.isdir(g) and len(os.listdir(g)) > 0
@@ -253,3 +372,8 @@ def get_usb():
 @router.get("/pci")
 def get_pci():
     return {"iommu": iommu_enabled(), "devices": pci_devices()}
+
+
+@router.get("/disks")
+def get_disks():
+    return physical_disks()

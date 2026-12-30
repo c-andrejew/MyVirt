@@ -8,7 +8,7 @@ import libvirt
 import psutil
 from fastapi import APIRouter, HTTPException
 
-from . import config, db, lv
+from . import config, containers, db, lv
 
 log = logging.getLogger("myvirt.metrics")
 router = APIRouter(prefix="/api/metrics", tags=["metrics"])
@@ -162,7 +162,7 @@ def _sample_vms(now: float) -> list[tuple]:
                            "mem_total": mem_total, "disk_rd": rd, "disk_wr": wr,
                            "net_rx": rx, "net_tx": tx}
         rows.append((int(now), uuid, 1 if running else 0, cpu, mem_used, mem_total, rd, wr, rx, tx))
-    for gone in set(latest_vm) - seen:
+    for gone in set(latest_vm) - seen - containers.known_ids():
         latest_vm.pop(gone, None)
         _prev_vm.pop(gone, None)
     return rows
@@ -176,6 +176,10 @@ def _loop():
         try:
             host_row = _sample_host(start)
             vm_rows = _sample_vms(start)
+            try:
+                vm_rows += containers.sample(start)
+            except Exception as e:  # noqa: BLE001 – Incus down: VMs are still recorded
+                log.warning("container stats failed: %s", e)
             db.execute("INSERT INTO metrics_host (ts,cpu,mem_used,mem_total,load1,net_rx,net_tx,"
                        "disk_rd,disk_wr) VALUES (?,?,?,?,?,?,?,?,?)", host_row)
             if vm_rows:
@@ -268,8 +272,15 @@ def uptime_report(r: str) -> dict:
     host = {"bars": host_bars, "availability": (up_n / exp_n) if exp_n else None}
 
     vms = []
+    machines = []
     for dom in lv.conn().listAllDomains(0):
         uuid = dom.UUIDString()
+        started = vm_started_at(dom.name(), uuid) if dom.isActive() else None
+        machines.append({"uuid": uuid, "name": dom.name(), "type": "vm", "state": lv.state_name(dom),
+                         "autostart": bool(dom.autostart()), "uptime": (time.time() - started) if started else None})
+    machines += [{k: c[k] for k in ("uuid", "name", "type", "state", "autostart", "uptime")} for c in containers.summaries()]
+    for m in machines:
+        uuid = m["uuid"]
         rows = {row["b"]: row for row in db.query(
             "SELECT (ts - ?) / ? AS b, COUNT(*) AS n, SUM(running) AS r FROM metrics_vm "
             "WHERE uuid = ? AND ts >= ? GROUP BY b", (start, seg, uuid, start))}
@@ -283,13 +294,7 @@ def uptime_report(r: str) -> dict:
             bars.append(row["r"] / row["n"])
             tot_n += row["n"]
             tot_r += row["r"]
-        started = vm_started_at(dom.name(), uuid) if dom.isActive() else None
-        vms.append({
-            "uuid": uuid, "name": dom.name(), "state": lv.state_name(dom),
-            "autostart": bool(dom.autostart()),
-            "uptime": (time.time() - started) if started else None,
-            "bars": bars, "availability": (tot_r / tot_n) if tot_n else None,
-        })
+        vms.append({**m, "bars": bars, "availability": (tot_r / tot_n) if tot_n else None})
     vms.sort(key=lambda v: v["name"].lower())
     return {"range": r, "segment_seconds": seg, "start": start, "end": now,
             "host": host, "vms": vms}

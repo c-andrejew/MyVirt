@@ -17,6 +17,7 @@ DB_PATH = Path(_env("MYVIRT_DB", str(DATA_DIR / "myvirt.db")))
 
 WEB_DIR = Path(_env("MYVIRT_WEB_DIR", str(_APP_ROOT / "web")))
 NOVNC_DIR = Path(_env("MYVIRT_NOVNC_DIR", "/opt/myvirt/novnc"))
+XTERM_DIR = Path(_env("MYVIRT_XTERM_DIR", "/opt/myvirt/xterm"))
 
 LIBVIRT_URI = _env("MYVIRT_LIBVIRT_URI", "qemu:///system")
 

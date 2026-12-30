@@ -2,7 +2,7 @@
 
 ## What you need
 
-- **A server computer** with **Ubuntu Server 24.04** installed and connected to your network.
+- **A server computer** with **Ubuntu Server 24.04 or 26.04** installed and connected to your network.
   If it isn't installed yet: download it from ubuntu.com/download/server, put it on a USB
   stick (for example with *balenaEtcher*) and install it. During setup, tick **"Install OpenSSH server"**.
 - **Virtualization switched on** in the server's BIOS. It is often called *Intel VT-x*,
@@ -72,8 +72,11 @@ Log in with user **admin** and your password.
 ## 7. Create your first virtual machine
 
 1. Click **ISO images → Upload** and choose an installer file (.iso), for example Ubuntu or Windows.
-2. Click **Create VM** (top right) and follow the steps.
+2. Click **Create** (top right), choose **Virtual machine** and follow the steps.
 3. The VM's screen opens in your browser. Install the operating system as usual.
+
+For small Linux services you can choose **Container (LXC)** instead: no installer file is needed, it starts in
+seconds, and its terminal opens in the browser.
 
 MyVirt starts automatically whenever the server is switched on.
 
@@ -124,6 +127,30 @@ normal connection by mistake.
 If MyVirt says that PostUp or PreDown lines are not allowed, delete those lines from the file
 and try again.
 
+## 10. Optional, but recommended: automatic backups
+
+1. Click **Backups**, then **Add backup target**. Choose where backups go:
+   - **Network drive (SMB)**: a share of your NAS or Windows computer, e.g. `//192.168.1.5/backups`, with its user name and password.
+   - **Connected drive**: a USB or built-in drive that already has a file system. Nothing on it is deleted.
+2. Click **Create job**. The suggestion backs up all machines every night at 02:00 and keeps the last
+   7 days and 4 weeks. Change it as you like and click **Create**.
+3. Click **Run now** once, and look at **Stored backups** to see that it works.
+
+To get a machine back, click **Restore…** next to a backup. "As a new machine" leaves the present one untouched.
+
+**Snapshots** (on each machine's page) are something else: a quick way back before an update. They are
+stored on the same disk, so they do not replace backups.
+
+## 11. Optional: several servers in one interface
+
+1. Install MyVirt 2.0 or newer on every server.
+2. On one of them, click **Linked servers → Link a server** and enter the other server's address.
+3. Compare the fingerprint with the one shown under **Linked servers** on the other server, then log in there once.
+
+From now on, the left menu shows the machines of all servers. In a machine's menu **⋯** you find
+**Move or copy to a server…**. If the machines on both servers should reach each other, click **Change** next to
+*Machines on both servers* – through your home network or through an encrypted WireGuard tunnel.
+
 ## Updating MyVirt to a newer version
 
 Your VMs keep running during the update; only the web page restarts for a few seconds.
@@ -155,6 +182,9 @@ VMs, disks, ISO images, users, passwords and settings are kept.
 ```
 sudo bash update.sh --rollback
 ```
+
+Going back from 2.0 to 1.x keeps all VMs and virtual networks. Port forwards, firewall rules, containers, backup jobs and
+links to other servers are not known to 1.x and rest until you update again.
 
 Before every update, `update.sh` saves the program files and the database to
 `/var/lib/myvirt-backups` (the last 5 are kept). The full log is in

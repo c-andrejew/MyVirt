@@ -13,9 +13,10 @@ import libvirt
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from . import config, db, devices, isos, lv, metrics, network, storage, tasks, xmlgen
+from . import config, db, devices, isos, lv, metrics, network, snapshots, storage, tasks, xmlgen
 
 router = APIRouter(prefix="/api/vms", tags=["vms"])
+router.include_router(snapshots.router)
 log = logging.getLogger("myvirt.vms")
 
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
@@ -299,6 +300,7 @@ def vm_summary(dom) -> dict:
     return {
         "uuid": uuid,
         "name": dom.name(),
+        "type": "vm",
         "state": lv.state_name(dom),
         "state_reason": lv.state_reason(dom),
         "autostart": bool(dom.autostart()),
@@ -340,7 +342,13 @@ def _disk_detail(d: ET.Element, dom, active: bool) -> dict:
                 pool_name = vol.storagePoolLookupByVolume().name()
             except libvirt.libvirtError:
                 pass
-        if cap is None and active and d.get("device") == "disk":
+        if src.get("dev"):
+            try:
+                with open(f"/sys/class/block/{os.path.basename(os.path.realpath(path))}/size") as f:
+                    cap = int(f.read()) * 512
+            except (OSError, ValueError):
+                pass
+        elif cap is None and active and d.get("device") == "disk":
             try:
                 cap, alloc, _ = dom.blockInfo(t.get("dev"))
             except libvirt.libvirtError:
@@ -350,6 +358,8 @@ def _disk_detail(d: ET.Element, dom, active: bool) -> dict:
         "bus": t.get("bus") if t is not None else None,
         "device": d.get("device"),
         "path": path,
+        "physical": d.get("type") == "block",
+        "present": not (src is not None and src.get("dev")) or os.path.exists(src.get("dev")),
         "format": drv.get("type") if drv is not None else None,
         "capacity": cap,
         "allocation": alloc,
@@ -429,6 +439,7 @@ def vm_detail(dom) -> dict:
         "firmware": _firmware(root),
         "machine": (root.find("./os/type").get("machine") if root.find("./os/type") is not None else ""),
         "tpm": root.find("./devices/tpm") is not None,
+        "snapshots": dom.snapshotNum(0),
         "created": float(created) if created else None,
         "disks": disks,
         "nics": nics,
@@ -455,6 +466,7 @@ class VMCreate(BaseModel):
     disk_pool: str = config.IMAGE_POOL
     disk_bus: Literal["virtio", "sata", "scsi"] = "virtio"
     existing_disk: str | None = None
+    physical_disk: str | None = None  # permanent name of a whole disk of the server
     iso: str | None = None
     driver_iso: str | None = None
     network: str = "network:default"
@@ -483,6 +495,11 @@ class DiskAdd(BaseModel):
     existing: str | None = None
 
 
+class PhysicalDiskAdd(BaseModel):
+    disk: str
+    bus: Literal["virtio", "sata", "scsi"] = "virtio"
+
+
 class DiskResize(BaseModel):
     size_gb: float = Field(gt=0)
 
@@ -494,6 +511,10 @@ class CdromSet(BaseModel):
 class NicAdd(BaseModel):
     network: str = "network:default"
     model: Literal["virtio", "e1000e", "e1000", "rtl8139"] = "virtio"
+
+
+class NicSet(BaseModel):
+    network: str
 
 
 class UsbAdd(BaseModel):
@@ -543,6 +564,9 @@ def create_vm(body: VMCreate):
             if f is not None:
                 fmt = f.get("type")
             disks.append({"path": body.existing_disk, "bus": body.disk_bus, "fmt": fmt})
+        elif body.physical_disk:
+            pd = devices.find_disk(body.physical_disk)
+            disks.append({"disk_id": pd["id"], "serial": pd["serial"], "bus": body.disk_bus})
         elif body.disk_gb > 0:
             size = int(body.disk_gb * GiB)
             note = storage.thin_warning(body.disk_pool, size)
@@ -563,6 +587,7 @@ def create_vm(body: VMCreate):
         dom.setAutostart(1)
     result = {"uuid": dom.UUIDString(), "name": dom.name(), "started": False, "note": note}
     if body.start:
+        snapshots.prepare_firmware(dom)
         try:
             dom.create()
             result["started"] = True
@@ -592,7 +617,15 @@ def power(uuid: str, action: str):
     }
     if action not in ops:
         raise HTTPException(400, f"Unknown action '{action}'")
-    ops[action]()
+    if action == "start":
+        snapshots.prepare_firmware(dom)
+    try:
+        ops[action]()
+    except libvirt.libvirtError as e:
+        if action == "start" and 'Failed to get "write" lock' in (e.get_error_message() or ""):
+            raise HTTPException(409, "The VM's disk is being read by a backup or copy – try again when it is finished "
+                                     "(see Tasks)") from None
+        raise
     return {"ok": True, "state": lv.state_name(dom)}
 
 
@@ -626,6 +659,7 @@ def delete_vm(uuid: str, delete_disks: bool = True):
                     kept.append(p)
             except libvirt.libvirtError:
                 kept.append(p)
+    network.forget_guest(uuid)
     db.log_event("vm_deleted", name=name, uuid=uuid,
                  detail=f"disks deleted: {len(deleted)}" if delete_disks else "disks kept")
     return {"ok": True, "deleted_disks": deleted, "kept_disks": kept}
@@ -642,6 +676,8 @@ def update_config(uuid: str, body: ConfigUpdate):
         if dom.isActive():
             raise HTTPException(409, "Stop the VM before renaming it")
         _name_free(body.name)
+        if dom.snapshotNum(0):
+            raise HTTPException(409, "A VM with snapshots cannot be renamed – delete its snapshots first")
         dom.rename(body.name, 0)
         dom = lv.domain(uuid)
 
@@ -754,6 +790,22 @@ def add_disk(uuid: str, body: DiskAdd):
     return res
 
 
+@router.post("/{uuid}/physical-disks")
+@_locked
+def add_physical_disk(uuid: str, body: PhysicalDiskAdd):
+    """Hand a whole SATA/SAS/USB/NVMe disk of the server to the VM."""
+    dom = lv.domain(uuid)
+    d = devices.find_disk(body.disk)
+    root = lv.xml(dom, inactive=True)
+    if body.bus == "scsi" and root.find("./devices/controller[@type='scsi']") is None:
+        _apply(dom, "attach", "<controller type='scsi' model='virtio-scsi'/>")
+    target = xmlgen.next_target(body.bus, _all_targets(dom))
+    res = _apply(dom, "attach", lv.tostring(xmlgen.block_disk_xml(d["id"], target, body.bus, d["serial"])),
+                 live=body.bus != "sata")
+    db.log_event("disk_attached", name=dom.name(), uuid=uuid, detail=f"{d['model']} {d['serial']}".strip())
+    return {**res, "target": target}
+
+
 @router.post("/{uuid}/disks/{target}/resize")
 @_locked
 def resize_disk(uuid: str, target: str, body: DiskResize):
@@ -764,7 +816,8 @@ def resize_disk(uuid: str, target: str, body: DiskResize):
     src = d.find("./source")
     path = src.get("file") if src is not None else None
     if not path:
-        raise HTTPException(400, "Disk has no file source")
+        raise HTTPException(400, "A physical disk cannot be resized" if src is not None and src.get("dev")
+                            else "Disk has no file source")
     new = int(body.size_gb * GiB)
     vol = storage.volume_by_path(path)
     current = vol.info()[1] if vol is not None else None
@@ -840,7 +893,45 @@ def set_cdrom(uuid: str, target: str, body: CdromSet):
 def add_nic(uuid: str, body: NicAdd):
     network.validate_spec(body.network)
     dom = lv.domain(uuid)
-    return _apply(dom, "attach", lv.tostring(xmlgen.nic_xml(body.network, body.model)))
+    res = _apply(dom, "attach", lv.tostring(xmlgen.nic_xml(body.network, body.model)))
+    network.sync_guests()
+    return res
+
+
+@router.put("/{uuid}/nics/{mac}")
+@_locked
+def change_nic(uuid: str, mac: str, body: NicSet):
+    """Plug a network card into another network; it keeps its MAC address."""
+    network.validate_spec(body.network)
+    dom, mac = lv.domain(uuid), mac.lower()
+
+    def update(live: bool) -> bool:
+        for i in lv.xml(dom, inactive=not live).findall("./devices/interface"):
+            m, src = i.find("./mac"), i.find("./source")
+            if m is None or src is None or m.get("address", "").lower() != mac:
+                continue
+            kind, _, name = body.network.partition(":")
+            src.attrib.clear()
+            src.set("bridge" if kind == "bridge" else "network", name)
+            i.set("type", "bridge" if kind == "bridge" else "network")
+            for old in i.findall("./target") + i.findall("./actual"):
+                i.remove(old)
+            dom.updateDeviceFlags(lv.tostring(i), libvirt.VIR_DOMAIN_AFFECT_LIVE if live else libvirt.VIR_DOMAIN_AFFECT_CONFIG)
+            return True
+        return False
+    if not update(False):
+        raise HTTPException(404, "Network interface not found")
+    pending = False
+    if dom.isActive():
+        try:
+            pending = not update(True)
+        except libvirt.libvirtError as e:
+            log.info("%s: card %s cannot be moved while running: %s", dom.name(), mac, e.get_error_message())
+            pending = True
+        if not pending:
+            threading.Thread(target=network.replug, kwargs={"mac": mac}, daemon=True).start()
+    network.sync_guests()
+    return {"ok": True, "pending_restart": pending}
 
 
 @router.delete("/{uuid}/nics/{mac}")
@@ -853,7 +944,9 @@ def remove_nic(uuid: str, mac: str):
     for i in lv.xml(dom, inactive=True).findall("./devices/interface"):
         m = i.find("./mac")
         if m is not None and m.get("address", "").lower() == mac:
-            return _apply(dom, "detach", lv.tostring(i))
+            res = _apply(dom, "detach", lv.tostring(i))
+            network.sync_guests()
+            return res
     raise HTTPException(404, "Network interface not found")
 
 
@@ -959,6 +1052,8 @@ def clone_vm(uuid: str, body: CloneBody):
         devs = root.find("./devices")
         for h in devs.findall("./hostdev"):
             devs.remove(h)
+        for d in devs.findall("./disk[@type='block']"):
+            devs.remove(d)  # a physical disk stays with the original
         _set_meta(root, "created", str(int(time.time())))
         disks = [d for d in root.findall("./devices/disk[@device='disk']")
                  if d.find("./source") is not None and d.find("./source").get("file")]

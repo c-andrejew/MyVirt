@@ -1,4 +1,6 @@
-"""Tiny SQLite layer (users, sessions, metrics history, event log)."""
+"""Tiny SQLite layer (users, sessions, settings, metrics history, event log)."""
+import json
+import os
 import sqlite3
 import threading
 import time
@@ -60,6 +62,11 @@ CREATE TABLE IF NOT EXISTS pending_volumes (
     path       TEXT PRIMARY KEY,
     ts         REAL NOT NULL
 );
+-- Settings as JSON: "net:<name>" virtual networks, "fw:<id>" firewall of a VM/container …
+CREATE TABLE IF NOT EXISTS kv (
+    key        TEXT PRIMARY KEY,
+    value      TEXT NOT NULL
+);
 """
 
 
@@ -67,6 +74,12 @@ def init() -> None:
     global _conn
     config.DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     _conn = sqlite3.connect(str(config.DB_PATH), check_same_thread=False, isolation_level=None)
+    # holds password hashes, sessions and the keys of linked servers (WAL files inherit the mode)
+    for suffix in ("", "-wal", "-shm"):
+        try:
+            os.chmod(str(config.DB_PATH) + suffix, 0o600)
+        except OSError:
+            pass
     _conn.row_factory = sqlite3.Row
     with _lock:
         _conn.execute("PRAGMA journal_mode=WAL")
@@ -113,3 +126,25 @@ def log_event(kind: str, name: str | None = None, uuid: str | None = None, detai
         "INSERT INTO events (ts, uuid, name, kind, detail) VALUES (?,?,?,?,?)",
         (time.time(), uuid, name, kind, detail),
     )
+
+
+# ------------------------------------------------------------------ settings
+
+def get(key: str, default=None):
+    row = query_one("SELECT value FROM kv WHERE key=?", (key,))
+    return json.loads(row["value"]) if row else default
+
+
+def put(key: str, value) -> None:
+    execute("INSERT INTO kv (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (key, json.dumps(value)))
+
+
+def drop(key: str) -> None:
+    execute("DELETE FROM kv WHERE key=?", (key,))
+
+
+def scan(prefix: str) -> dict:
+    """{key without prefix: value} of all settings starting with prefix."""
+    rows = query("SELECT key, value FROM kv WHERE substr(key, 1, ?) = ? ORDER BY key", (len(prefix), prefix))
+    return {r["key"][len(prefix):]: json.loads(r["value"]) for r in rows}

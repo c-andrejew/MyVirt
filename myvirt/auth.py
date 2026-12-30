@@ -67,7 +67,35 @@ def _session_user(token: str | None) -> str | None:
     return row["username"]
 
 
+def link_token_hash(token: str) -> str:
+    """Tokens of linked servers are long random strings; only their hash is stored."""
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def linked_server(authorization: str | None) -> str | None:
+    """Id of the linked MyVirt server that sent this Authorization header."""
+    kind, _, token = (authorization or "").partition(" ")
+    if kind != "Bearer" or not token:
+        return None
+    return db.get("link:" + link_token_hash(token))
+
+
+# A linked server may manage everything except logins and this server's own links.
+_NOT_FOR_SERVERS = ("/api/auth", "/api/nodes")
+
+
+def _server_path_ok(path: str) -> bool:
+    return path.startswith("/api/nodes/peer/") or not path.startswith(_NOT_FOR_SERVERS)
+
+
 def require_user(request: Request) -> str:
+    if request.headers.get("authorization"):
+        peer = linked_server(request.headers["authorization"])
+        if not peer:
+            raise HTTPException(401, "This server is not linked any more")
+        if not _server_path_ok(request.url.path):
+            raise HTTPException(403, "Not allowed for linked servers")
+        return f"server:{peer}"
     user = _session_user(request.cookies.get(COOKIE))
     if not user:
         raise HTTPException(401, "Not authenticated")
@@ -79,6 +107,9 @@ def require_user(request: Request) -> str:
 
 
 def websocket_user(ws: WebSocket) -> str | None:
+    if ws.headers.get("authorization"):
+        peer = linked_server(ws.headers["authorization"])
+        return f"server:{peer}" if peer and _server_path_ok(ws.url.path) else None
     origin = ws.headers.get("origin")
     host = ws.headers.get("host")
     if origin and host and origin.split("://", 1)[-1] != host:

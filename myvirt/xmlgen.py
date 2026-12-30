@@ -51,6 +51,21 @@ def disk_xml(path: str, target: str, bus: str, fmt: str = "qcow2",
     return d
 
 
+def block_disk_xml(disk_id: str, target: str, bus: str, serial: str = "",
+                   boot_order: int | None = None) -> ET.Element:
+    """A whole physical disk, addressed by its permanent name (sda/sdb can swap at a reboot)."""
+    d = ET.Element("disk", type="block", device="disk")
+    sub(d, "driver", name="qemu", type="raw", cache="none", io="native", discard="unmap")
+    sub(d, "source", dev=f"/dev/disk/by-id/{disk_id}")
+    sub(d, "target", dev=target, bus=bus)
+    serial = "".join(c for c in serial if c.isalnum() or c in "_-")[:20]
+    if serial:  # guests that identify disks by serial number (TrueNAS, ZFS) see the real one
+        sub(d, "serial", serial)
+    if boot_order:
+        sub(d, "boot", order=boot_order)
+    return d
+
+
 def cdrom_xml(iso_path: str | None, target: str, boot_order: int | None = None) -> ET.Element:
     d = ET.Element("disk", type="file", device="cdrom")
     sub(d, "driver", name="qemu", type="raw")
@@ -112,7 +127,7 @@ def pci_hostdev_xml(address: str) -> ET.Element:
 def domain_xml(*, name: str, vcpus: int, memory_mb: int, os_type: str, firmware: str,
                disks: list[dict], cdroms: list[str | None], nics: list[dict],
                description: str = "") -> str:
-    """disks: [{path, bus, fmt}], cdroms: [iso_path|None], nics: [{network, model}].
+    """disks: [{path, bus, fmt} or {disk_id, serial, bus}], cdroms: [iso_path|None], nics: [{network, model}].
     Boot order: first CD-ROM, then first disk, then network."""
     windows = os_type.startswith("windows")
     win11 = os_type == "windows11"
@@ -188,7 +203,10 @@ def domain_xml(*, name: str, vcpus: int, memory_mb: int, os_type: str, firmware:
     for d in disks:
         t = next_target(d["bus"], used)
         used.add(t)
-        dev.append(disk_xml(d["path"], t, d["bus"], d.get("fmt", "qcow2"), boot_order=boot))
+        if d.get("disk_id"):
+            dev.append(block_disk_xml(d["disk_id"], t, d["bus"], d.get("serial", ""), boot_order=boot))
+        else:
+            dev.append(disk_xml(d["path"], t, d["bus"], d.get("fmt", "qcow2"), boot_order=boot))
         boot += 1
     for n in nics:
         el = nic_xml(n["network"], n["model"])

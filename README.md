@@ -1,12 +1,19 @@
 # MyVirt
 
 A small Proxmox-style virtualization manager. It installs on top of a normal
-**Ubuntu Server** and gives you a web interface for KVM/QEMU virtual machines.
+**Ubuntu Server** and gives you a web interface for KVM/QEMU virtual machines and
+LXC containers – on one server or on several linked ones.
 
 - **ISO library**: upload ISOs from the browser (streamed, multi-GB), or let the server download them from a URL.
-- **Create VMs** with a wizard: Linux, Windows 10/Server, or Windows 11 (UEFI + Secure Boot + TPM 2.0); BIOS or UEFI; VirtIO/SATA/SCSI disks; NAT or bridged network.
+- **Virtual machine or LXC container**: the *Create* dialog asks which one. Containers share the server's kernel, start in seconds and get a terminal in the browser.
+- **VMs** with a wizard: Linux, Windows 10/Server, or Windows 11 (UEFI + Secure Boot + TPM 2.0); BIOS or UEFI; VirtIO/SATA/SCSI disks; NAT or bridged network.
 - **Browser console** (noVNC) for the VM's desktop, including Ctrl+Alt+Del, special keys, "type text", fullscreen, auto-reconnect.
-- **USB passthrough** (hot-plug, matched by vendor:product ID) and **PCI passthrough** (with IOMMU group info).
+- **Passthrough**: whole **disks and SSDs** (NVMe, SATA, SAS, USB), **USB devices** (hot-plug, matched by vendor:product ID) and **PCI(e) devices** (with IOMMU group info).
+- **Snapshots** of VMs (with their running state) and containers.
+- **Backups** by schedule or by hand to a network drive (SMB), a connected drive or a folder; keeps as many days, weeks and months as you like; restores next to or in place of the original.
+- **Virtual networks**: create, change and delete NAT, routed and isolated networks; port forwards, extra routes, fixed addresses, and an optional firewall per network and per machine.
+- **Linked servers**: manage the machines of several MyVirt servers from one page with one login, move or copy machines between them, and let their networks talk to each other through the home network or WireGuard.
+- **VPN per VM network** (WireGuard).
 - **Manage resources**: vCPUs, RAM, add/resize/detach disks, CD/DVD change/eject, NICs, boot order, rename, clone, delete.
 - **Storage**: libvirt directory pools, volumes, usage bars, host filesystems.
 - **Dashboard**: host CPU/RAM/network/disk graphs (1h–30d history), VM list with live CPU/RAM, events log.
@@ -17,9 +24,9 @@ All building blocks are free for commercial use. See [THIRD_PARTY_LICENSES.md](T
 
 ## Requirements
 
-- Ubuntu Server 22.04 LTS or 24.04 LTS (newer releases should work), x86-64
+- Ubuntu Server 24.04 LTS or 26.04 LTS, x86-64 (22.04 LTS works without containers)
 - CPU virtualization enabled in BIOS/UEFI (Intel VT-x / AMD-V)
-- Internet access during installation (apt + PyPI + noVNC from GitHub)
+- Internet access during installation (apt, PyPI, noVNC from GitHub, xterm.js from npmjs.org)
 
 ## Install
 
@@ -39,7 +46,7 @@ The installer guides you through the setup:
    - Storage folder for VM disks and ISO images (default `/var/lib/myvirt`). Free space is shown.
    - Whether to open the port in the ufw firewall (asked only if ufw is active).
 3. **Summary**: confirm with Enter, or answer `n` to quit without changing anything.
-4. **Installation**: 8 steps with progress. Details go to `/var/log/myvirt-install.log`, and if a step fails, its last log lines are shown.
+4. **Installation**: 10 steps with progress. Details go to `/var/log/myvirt-install.log`, and if a step fails, its last log lines are shown.
 
 At the end it prints the URL to open, e.g. `https://192.168.1.20:8006`. Your browser will warn once about the self-signed certificate.
 
@@ -54,7 +61,7 @@ or these environment variables: `MYVIRT_PORT`, `MYVIRT_ADMIN_USER`, `MYVIRT_ADMI
 ## Using it
 
 1. **ISO images** → upload an installer ISO, or *Download from URL*.
-2. **Create VM** (top right) → pick the OS type. Defaults are adjusted for it.
+2. **Create** (top right) → *Virtual machine* → pick the OS type. Defaults are adjusted for it.
 3. The VM starts and its **Console** opens in the browser. Install the OS.
 4. Afterwards: **Hardware** → *Eject* the ISO (or reorder in **Options → Boot order**).
 5. **Options** → tick *Start at boot* for VMs that should always run.
@@ -99,6 +106,50 @@ VPN; all other VMs, the server itself and MyVirt keep the normal connection.
   (`PreUp`/`PostUp`/`PreDown`/`PostDown`) are refused. Connections set up by hand in
   `/etc/wireguard` are shown but not changed. A VPN can only be removed when no VM uses its network.
 
+**Containers (LXC)**: **Create → Container** offers the official images of the LXC project (Ubuntu,
+Debian, Alpine, Fedora, …). They run unprivileged through [Incus](https://linuxcontainers.org/incus/) and live
+in the storage pool `myvirt`, one thin btrfs image below `/var/lib/incus`. CPU, memory and disk limits can be
+changed while a container runs. To run Docker or Podman inside, allow *nesting*. Containers need the `incus`
+package of Ubuntu 24.04 or newer.
+
+**Virtual networks**: **Network → Create network**. *NAT* machines share the server's address, *routed*
+ones keep their own (your router then needs a route to that subnet), *isolated* ones only see each other.
+Per network you choose whether machines may reach the internet, your home network, the services of the server
+and other virtual networks. **Port forwards** make a service of a machine reachable at the server's address.
+- MyVirt keeps the rules in its own nftables tables (`inet myvirt`, `bridge myvirt`) and restores them at boot
+  (`myvirt-firewall.service`) and when another program removes them. It works next to ufw and Docker.
+- The network `default` stays as libvirt made it until you change its settings; then MyVirt takes it over.
+- The optional firewall of a machine works outside of it, on its network cards, also against machines in the same network.
+
+**Physical disks**: *Hardware → Physical disk* gives a VM a whole NVMe, SATA, SAS or USB disk. Disks the server
+uses itself (mounted, swap, LVM, RAID, ZFS, btrfs, backup target) are refused. This needs no IOMMU. An NVMe SSD can also be
+passed as a PCIe device. Snapshots and backups do not include physical disks.
+
+**Snapshots** live inside the machine's own disk: good before an update, no protection against a broken disk.
+A running VM's memory is saved too. Running VMs with UEFI firmware need libvirt 10.10 or newer (Ubuntu 26.04);
+on 24.04, shut such a VM down first.
+
+**Backups**: first add a target under **Backups** (SMB share, drive with a file system, or folder), then a job:
+which machines (or all, also future ones), when, and how many to keep. A backup stays as long as one rule wants it
+(last backup of each of the last *n* days / weeks / months, the newest *n*, everything of the last *n* days);
+the newest one and protected ones always stay. Running machines are backed up without stopping them.
+- Every backup is a full one and complete in itself: a folder `MyVirt-Backups/<name>_<id>/<date>` with a manifest, the VM
+  definition and compressed qcow2 disks that also work without MyVirt (containers: one tar file). Another MyVirt server can restore it after adding the same target.
+- *Check after writing* reads everything again and compares it. Problems of the last run are shown on the dashboard.
+- Passwords of SMB shares are stored in `/etc/myvirt/targets.json`, readable for root only.
+
+**Linked servers**: on one server open **Linked servers → Link a server**, enter the other one's address, compare the
+certificate fingerprint and log in there once. After that the servers recognise each other by a random key; the
+password is not stored, and *Remove link* revokes the key at once.
+- **Managed through**: which address (home network or a WireGuard connection) is used for managing and moving machines.
+- **Machines on both servers**: whether the virtual networks can talk to each other: not at all, through the home network, or
+  through a WireGuard tunnel between the two servers (UDP port 51821). Only networks marked *Reachable from linked
+  servers* take part, and nothing else changes its route. The networks need different subnets.
+- **Move or copy** (menu ⋯ of a machine): the data goes directly from server to server, encrypted. A running machine is shut down
+  for a move and started again on the other server; the original is deleted only after the other server confirmed
+  that everything arrived. Snapshots, physical disks and passed-through devices are not transferred.
+- All linked servers should run the same MyVirt version (2.0 or newer).
+
 **PCI passthrough**: enable VT-d/AMD-Vi in the BIOS and add `intel_iommu=on iommu=pt`
 (or `amd_iommu=on iommu=pt`) to `GRUB_CMDLINE_LINUX_DEFAULT`, then run `sudo update-grub` and reboot.
 Devices the host itself uses (the NIC with the server's IP, the controller of a mounted disk,
@@ -117,6 +168,7 @@ VMs; the VM page then says so. Free up space and click *Resume*.
 | Update to a newer version | copy the new folder to the server, then `sudo bash update.sh` (see INSTALLATION.md) |
 | Go back to the previous version | `sudo bash update.sh --rollback` |
 | Service status / restart | `systemctl status myvirt` / `sudo systemctl restart myvirt` |
+| Log of the root agent (networks, backups, transfers) | `journalctl -u 'myvirt-agent@*'` |
 | Network helper log | `journalctl -u myvirt-netcfg` (WireGuard itself: `journalctl -u wg-quick@wg0`) |
 | Logs | `journalctl -u myvirt -f` |
 | Reset a password / add a user | `sudo myvirt-admin set-password <user>` |
@@ -124,6 +176,7 @@ VMs; the VM page then says so. Free up space and click *Resume*.
 | Configuration (port, paths, retention) | `/etc/myvirt/myvirt.env` (don't change the ISO/image paths after installing – the dashboard reports a mismatch) |
 | Own TLS certificate | replace `/etc/myvirt/tls/cert.pem` and `key.pem`, then restart |
 | VMs from the shell | `virsh list --all` (MyVirt uses plain libvirt, so the two coexist) |
+| Containers from the shell | `sudo incus list`, `sudo incus exec <name> -- bash` |
 
 ### Paths
 
@@ -131,14 +184,15 @@ VMs; the VM page then says so. Free up space and click *Resume*.
 |---|---|
 | `/opt/myvirt/app` | application code |
 | `/opt/myvirt/venv` | Python virtual environment |
-| `/opt/myvirt/novnc` | noVNC |
-| `/etc/myvirt/` | config and TLS certificate |
+| `/opt/myvirt/novnc`, `/opt/myvirt/xterm` | noVNC (VM console), xterm.js (container terminal) |
+| `/etc/myvirt/` | config, TLS certificate, backup targets with their passwords (`targets.json`, root only) |
 | `/var/lib/myvirt/isos` | ISO library (libvirt pool `myvirt-isos`) |
 | `/var/lib/myvirt/images` | VM disks (libvirt pool `myvirt-images`) |
 | `/var/lib/myvirt/myvirt.db` | users, sessions, metrics history, event log (SQLite), owned by user `myvirt` |
 | `/var/lib/myvirt/netcfg` | bridge / WireGuard requests from the web service to the root network helper |
 | `/etc/wireguard` | WireGuard connections for VM networks (`<name>.conf`, root only) |
-| `/var/lib/myvirt-netcfg` | network helper status + netplan backups (root) |
+| `/var/lib/myvirt-netcfg` | network helper status, netplan backups, state of networks, firewall and server tunnel (root) |
+| `/var/lib/incus` | LXC containers (storage pool `myvirt`) |
 | `/var/lib/myvirt-backups` | program + database backups made by `update.sh` (last 5) |
 
 ## Architecture
@@ -147,31 +201,42 @@ VMs; the VM page then says so. Free up space and click *Resume*.
 Browser ──HTTPS :8006──► uvicorn + FastAPI (python -m myvirt, systemd: myvirt.service, user myvirt)
    │                         │  REST API  /api/...
    │  WebSocket /api/vms/<id>/vnc ──► 127.0.0.1:59xx (QEMU VNC, never exposed)
-   │                         ▼
-   │                    libvirt (qemu:///system) ──► QEMU/KVM processes
-   └── static UI (web/), noVNC (/novnc)
+   │  WebSocket /api/containers/<id>/terminal ──► shell in the container
+   │                         ├──► libvirt (qemu:///system) ──► QEMU/KVM processes
+   │                         ├──► Incus (local socket) ──► LXC containers
+   │                         ├──► root agent (/run/myvirt/agent.sock): firewall, networks, backups, transfers
+   │                         └──► linked MyVirt servers (HTTPS, pinned certificate + key)
+   └── static UI (web/), noVNC (/novnc), xterm.js (/xterm)
 ```
 
 - `myvirt/vms.py`: VM lifecycle, hardware, passthrough, clone. `myvirt/xmlgen.py` builds the libvirt domain XML (q35, host-passthrough CPU, guest agent channel, VirtIO RNG, balloon, spare PCIe ports for hot-plug).
 - `myvirt/metrics.py`: background sampler (every 10 s) → SQLite; history and uptime queries.
+- `myvirt/containers.py`: LXC containers through the Incus API. `myvirt/snapshots.py`: snapshots of VMs.
+- `myvirt/network.py`: virtual networks, forwards, firewall. `myvirt/backups.py`: targets, jobs, schedule, restore.
+- `myvirt/nodes.py`: linked servers and the proxy to them. `myvirt/transfer.py`: moving and copying machines.
+- `helpers/myvirt-agent.py` + `agent_*.py`: the root agent. systemd starts one process per request; it accepts a fixed list of operations and checks every value again.
 - `myvirt/console.py`: authenticated WebSocket ⇄ VNC bridge.
 - `myvirt/auth.py`: local users (scrypt), HttpOnly/Secure/SameSite=Strict session cookies, CSRF header check, login rate limiting.
 - `web/`: dependency-free single-page app (no build step).
 
 ## Security notes
 
-- The service runs as the unprivileged system user **myvirt** (member of the `libvirt` group), with systemd sandboxing. Note that libvirt access is still powerful – whoever can log in to MyVirt controls the VMs and can attach host devices – so expose port 8006 only to trusted networks, or put it behind a VPN.
+- The service runs as the unprivileged system user **myvirt** (member of the groups `libvirt` and `incus-admin`), with systemd sandboxing. Note that access to libvirt and Incus is still powerful – whoever can log in to MyVirt controls the VMs and can attach host devices – so expose port 8006 only to trusted networks, or put it behind a VPN.
 - ISOs can only come from the ISO library or a storage pool; storage pools cannot be created on system folders.
-- The noVNC download is verified against a pinned SHA-256 checksum.
+- The noVNC and xterm.js downloads are verified against pinned SHA-256 checksums.
+- Whoever can log in to one of two linked servers can also manage the other one (unless you linked them one way only). A linked server cannot change logins or links of the other one, and cannot redirect networks that exist there.
 - VNC servers listen only on `127.0.0.1`. The browser reaches them through the authenticated WebSocket proxy.
 - After 10 failed logins from an IP within 5 minutes, that IP is temporarily blocked.
 
 ## Uninstall
 
 ```bash
-sudo bash uninstall.sh          # removes the service and app; VMs and disks stay
-sudo bash uninstall.sh --purge  # also deletes /etc/myvirt and /var/lib/myvirt (ISOs + disks!)
+sudo bash uninstall.sh          # removes the service and app; VMs, containers and disks stay
+sudo bash uninstall.sh --purge  # also deletes /etc/myvirt and /var/lib/myvirt (ISOs + disks!), asks about containers
 ```
+
+Without `--purge`, users, settings and networks are kept: installing MyVirt again finds them. Drives and shares mounted below these folders are never deleted.
+
 ## Update
 myvirt-new
 

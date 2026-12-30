@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Terminal – MyVirt</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/xterm/xterm.css">
+  <style>
+    html, body { height: 100%; overflow: hidden; background: #000; }
+    #term { position: fixed; inset: 6px 0 6px 8px; }
+    #overlay { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 12px;
+               color: #cbd5e1; background: rgba(0,0,0,.75); z-index: 5; text-align: center; padding: 16px; }
+  </style>
+</head>
+<body>
+  <div id="term"></div>
+  <div id="overlay"><div id="ov-msg">Connecting…</div><button class="primary" id="ov-btn" hidden></button></div>
+  <script src="/xterm/xterm.js"></script>
+  <script src="/xterm/addon-fit.js"></script>
+  <script src="/static/terminal.js"></script>
+</body>
+</html>

@@ -32,7 +32,7 @@ function fmtBytes(b, d = 1) {
 }
 const fmtRate = b => (b === null || b === undefined ? '–' : fmtBytes(b) + '/s');
 const fmtPct = (v, d = 1) => (v === null || v === undefined || isNaN(v) ? '–' : Number(v).toFixed(d) + ' %');
-const fmtMiB = mb => fmtBytes(mb * 1048576, mb % 1024 ? 1 : 0);
+const fmtMiB = mb => fmtBytes(mb * 1048576, mb > 1024 && mb % 1024 ? 1 : 0);
 function fmtDur(s) {
   if (s === null || s === undefined) return '–';
   s = Math.max(0, Math.floor(s));
@@ -92,6 +92,13 @@ const ICONS = {
   external: '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/>',
   upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>',
   download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>',
+  archive: '<rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v12a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1V8"/><line x1="10" y1="13" x2="14" y2="13"/>',
+  server: '<rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/>',
+  box: '<path d="M21 8l-9-5-9 5v8l9 5 9-5V8z"/><path d="M3 8l9 5 9-5M12 13v8"/>',
+  camera: '<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>',
+  move: '<path d="M5 12h14"/><polyline points="13 6 19 12 13 18"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>',
+  lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
   up: '<polyline points="18 15 12 9 6 15"/>',
   down: '<polyline points="6 9 12 15 18 9"/>',
 };
@@ -101,11 +108,16 @@ const LOGO = raw('<svg viewBox="0 0 32 32"><rect x="3" y="5" width="26" height="
 // =====================================================================
 // API
 // =====================================================================
-async function api(method, path, body) {
+// Every page and every request belongs to one server: '' is the one this page was loaded
+// from, otherwise the id of a linked server (#/@id/…), reached through this one.
+const viaNode = (path, node) => (node && path.startsWith('/api/') && !/^\/api\/(auth|nodes)\b/.test(path)
+  ? `/api/nodes/${node}/p/${path.slice(5)}` : path);
+
+async function api(method, path, body, node = S.node) {
   const opts = { method, headers: { 'X-MyVirt': '1' }, credentials: 'same-origin' };
   if (body !== undefined) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
   let res;
-  try { res = await fetch(path, opts); } catch (e) { throw new Error('Server not reachable'); }
+  try { res = await fetch(viaNode(path, node), opts); } catch (e) { throw new Error('Server not reachable'); }
   if (res.status === 401 && !path.startsWith('/api/auth/')) { showLogin(); throw new Error('Session expired – please log in again'); }
   const ct = res.headers.get('content-type') || '';
   const data = ct.includes('json') ? await res.json() : await res.text();
@@ -116,10 +128,10 @@ async function api(method, path, body) {
   }
   return data;
 }
-const GET = p => api('GET', p);
-const POST = (p, b) => api('POST', p, b ?? {});
-const PUT = (p, b) => api('PUT', p, b ?? {});
-const DEL = p => api('DELETE', p);
+const GET = (p, node) => api('GET', p, undefined, node);
+const POST = (p, b, node) => api('POST', p, b ?? {}, node);
+const PUT = (p, b, node) => api('PUT', p, b ?? {}, node);
+const DEL = (p, node) => api('DELETE', p, undefined, node);
 
 function toast(msg, kind = 'info', ms = 5000) {
   const t = document.createElement('div');
@@ -143,6 +155,7 @@ async function run(promiseFn, okMsg) {
 // =====================================================================
 // modal dialogs
 // =====================================================================
+const openDialogs = new Set();
 function shell(title, { wide = false } = {}) {
   const bg = document.createElement('div');
   bg.className = 'modal-bg';
@@ -156,7 +169,8 @@ function shell(title, { wide = false } = {}) {
   let resolveFn;
   const promise = new Promise(r => { resolveFn = r; });
   const onKey = e => { if (e.key === 'Escape') close(null); };
-  function close(v) { bg.remove(); document.removeEventListener('keydown', onKey); resolveFn(v); }
+  function close(v) { bg.remove(); openDialogs.delete(close); document.removeEventListener('keydown', onKey); resolveFn(v); }
+  openDialogs.add(close);
   document.addEventListener('keydown', onKey);
   $('[data-close]', form).onclick = () => close(null);
   const err = $('.err', form);
@@ -199,25 +213,37 @@ function confirmDialog(title, message, { okLabel = 'OK', danger = false } = {}) 
   });
 }
 
+// Field types: text, number, password, textarea, select, checkbox, multi (list of checkboxes)
+// and info (text between the fields). show(values) decides whether a field is visible.
 function fieldHtml(f) {
   const full = f.full ? 'full' : '';
+  const hint = f.hint ? html`<small class="hint">${f.hint}</small>` : '';
+  if (f.type === 'info') return html`<div class="full ${f.cls || 'muted small'}" data-f="${f.name || ''}">${f.html}</div>`;
   if (f.type === 'checkbox') {
-    return html`<label class="check ${full}"><input type="checkbox" name="${f.name}" ${raw(f.value ? 'checked' : '')}> <span>${f.label}</span></label>`;
+    return html`<label class="check ${full}" data-f="${f.name}"><input type="checkbox" name="${f.name}" ${raw(f.value ? 'checked' : '')}> <span>${f.label}${f.hint ? html`<br>${hint}` : ''}</span></label>`;
+  }
+  if (f.type === 'multi') {
+    const on = new Set((f.value || []).map(String));
+    return html`<div class="field full" data-f="${f.name}"><span>${f.label}</span><div class="check-list ${f.inline ? 'inline' : ''}">${f.options.length ? f.options.map(o =>
+      html`<label class="check"><input type="checkbox" data-multi="${f.name}" value="${o.value}" ${raw(on.has(String(o.value)) ? 'checked' : '')}> <span>${o.label}</span></label>`)
+      : html`<span class="muted small">${f.empty || 'Nothing to choose from'}</span>`}</div>${hint}</div>`;
   }
   let input;
   if (f.type === 'select') {
-    input = html`<select name="${f.name}">${f.options.map(o => html`<option value="${o.value}" ${raw(String(o.value) === String(f.value ?? '') ? 'selected' : '')}>${o.label}</option>`)}</select>`;
+    input = html`<select name="${f.name}">${f.options.map(o => html`<option value="${o.value}" ${raw(String(o.value) === String(f.value ?? '') ? 'selected' : '')} ${raw(o.disabled ? 'disabled' : '')}>${o.label}</option>`)}</select>`;
   } else if (f.type === 'textarea') {
-    input = html`<textarea name="${f.name}">${f.value ?? ''}</textarea>`;
+    input = html`<textarea name="${f.name}" class="${f.mono ? 'mono' : ''}" rows="${f.rows || 3}" placeholder="${f.placeholder || ''}" spellcheck="false">${f.value ?? ''}</textarea>`;
   } else {
     const extra = ['min', 'max', 'step', 'placeholder'].filter(k => f[k] !== undefined).map(k => `${k}="${esc(f[k])}"`).join(' ');
-    input = html`<input name="${f.name}" type="${f.type || 'text'}" value="${f.value ?? ''}" ${raw(extra)} autocomplete="off">`;
+    input = html`<input name="${f.name}" type="${f.type || 'text'}" value="${f.value ?? ''}" ${raw(extra)} autocomplete="${f.type === 'password' ? 'new-password' : 'off'}" spellcheck="false">`;
   }
-  return html`<label class="field ${full}"><span>${f.label}</span>${input}${f.hint ? html`<small class="hint">${f.hint}</small>` : ''}</label>`;
+  return html`<label class="field ${full}" data-f="${f.name}"><span>${f.label}</span>${input}${hint}</label>`;
 }
 function readFields(root, fields) {
   const out = {};
   for (const f of fields) {
+    if (f.type === 'info') continue;
+    if (f.type === 'multi') { out[f.name] = $$(`[data-multi="${f.name}"]`, root).filter(c => c.checked).map(c => c.value); continue; }
     const el = root.querySelector(`[name="${f.name}"]`);
     if (!el) continue;
     if (f.type === 'checkbox') out[f.name] = el.checked;
@@ -226,10 +252,19 @@ function readFields(root, fields) {
   }
   return out;
 }
-function formModal({ title, fields, okLabel = 'Save', danger = false, wide = false, intro = null, onSubmit }) {
+function formModal({ title, fields, okLabel = 'Save', danger = false, wide = false, intro = null, onSubmit, onMount }) {
   const body = html`${intro ? html`<div class="muted">${intro}</div>` : ''}<div class="form-grid">${fields.map(fieldHtml)}</div>`;
   return modal({
     title, body, wide,
+    onMount: (form, m) => {
+      const update = () => {
+        const v = readFields(form, fields);
+        fields.forEach(f => { if (f.show) $(`[data-f="${f.name}"]`, form).hidden = !f.show(v); });
+      };
+      form.addEventListener('change', update);
+      update();
+      if (onMount) onMount(form, m);
+    },
     buttons: [{ label: 'Cancel' }, { label: okLabel, cls: danger ? 'danger solid' : 'primary', submit: true, action: root => onSubmit(readFields(root, fields)) }],
   });
 }
@@ -345,7 +380,8 @@ function drawMetricCharts(prefix, rows, { host = false } = {}) {
 // =====================================================================
 // app state, routing, layout
 // =====================================================================
-const S = { user: null, vms: [], timers: [], token: 0, hostname: location.hostname, navTimer: null };
+// S.vms: machines (VMs and containers) of the server being shown; S.machines: of every server
+const S = { user: null, self: null, node: '', nodes: [], machines: { '': [] }, vms: [], timers: [], token: 0, hostname: location.hostname, navTimer: null };
 const uploads = [];
 
 // Periodic refresh that never overlaps: if a request is slow, the next tick is
@@ -360,13 +396,17 @@ function every(ms, fn) {
 }
 const showNote = r => { if (r && r.note) toast(r.note, 'info', 10000); return r; };
 function clearTimers() { S.timers.forEach(clearInterval); S.timers = []; }
-const go = hash => { if (location.hash === hash) route(); else location.hash = hash; };
+const link = (hash, node = S.node) => (node && !hash.startsWith('#/@') ? hash.replace('#/', `#/@${node}/`) : hash);
+const go = (hash, node) => { const h = link(hash, node); if (location.hash === h) route(); else location.hash = h; };
+const guestLink = v => link(`#/${v.type === 'ct' ? 'ct' : 'vm'}/${v.uuid}`, v.node ?? S.node);
+const nodeName = (node = S.node) => (node ? (S.nodes.find(n => n.id === node) || {}).name || 'linked server' : S.hostname);
 
 async function boot() {
   try {
     const me = await api('GET', '/api/auth/me');
     S.user = me.username;
   } catch (e) { showLogin(); return; }
+  try { S.self = await GET('/api/nodes/self', ''); S.hostname = S.self.name; } catch (e) { /* the address is shown instead */ }
   renderShell();
   await refreshVMs();
   if (S.navTimer) clearInterval(S.navTimer);
@@ -406,7 +446,7 @@ function renderShell() {
       <a class="brand" href="#/" style="color:inherit;text-decoration:none">${LOGO} MyVirt</a>
       <span class="node" id="node-name">${S.hostname}</span>
       <span class="grow"></span>
-      <button class="primary" id="btn-create" title="Create VM">${icon('plus')}<span class="lbl">Create VM</span></button>
+      <button class="primary" id="btn-create" title="Create a virtual machine or a container">${icon('plus')}<span class="lbl">Create</span></button>
       <button class="icon" id="btn-theme" title="Toggle dark mode">${icon(document.documentElement.dataset.theme === 'dark' ? 'sun' : 'moon')}</button>
       <div class="menu">
         <button id="btn-user">${S.user} ${icon('down')}</button>
@@ -431,7 +471,7 @@ function renderShell() {
   const um = $('#user-menu');
   $('#btn-user').onclick = e => { e.stopPropagation(); um.hidden = !um.hidden; };
   document.addEventListener('click', () => { um.hidden = true; });
-  um.querySelector('[data-href]').onclick = () => go('#/settings');
+  um.querySelector('[data-href]').onclick = () => go('#/settings', '');
   $('#btn-logout').onclick = async () => { try { await POST('/api/auth/logout'); } catch (e) { /* ignore */ } showLogin(); };
   renderNav();
 }
@@ -440,32 +480,56 @@ function renderNav() {
   const nav = $('#sidebar');
   if (!nav) return;
   const h = location.hash || '#/';
+  const linked = S.nodes.filter(n => n.manage);
   const a = (href, ico, label, meta = '', extra = '') => {
-    const active = href === '#/' ? (h === '#/' || h === '#' || h === '') : (h === href || h.startsWith(href + '/'));
-    return html`<a href="${href}" class="${active ? 'active' : ''} ${extra}">${ico}<span>${label}</span>${meta ? html`<span class="meta">${meta}</span>` : ''}</a>`;
+    const root = /^#\/(@[0-9a-f]+\/)?$/.test(href);
+    const active = root ? h === href || (href === '#/' && (h === '#' || h === '')) : (h === href || h.startsWith(href + '/'));
+    return html`<a href="${href}" class="${active ? 'active' : ''} ${extra}">${ico}<span class="name">${label}</span>${meta ? html`<span class="meta">${meta}</span>` : ''}</a>`;
   };
-  const running = S.vms.filter(v => v.state === 'running').length;
-  setHTML(nav, html`<div class="nav">
+  const machine = v => a(guestLink(v), html`<span class="dot ${v.state}"></span>`, v.name,
+    [v.type === 'ct' ? 'CT' : '', v.state === 'running' && v.cpu !== null && v.cpu !== undefined ? v.cpu.toFixed(0) + '%' : ''].filter(Boolean).join(' · '), 'vm-link');
+  const count = list => `${list.filter(v => v.state === 'running').length}/${list.length}`;
+  const servers = [{ id: '', online: true }, ...linked];
+  const all = servers.flatMap(n => S.machines[n.id] || []);
+  const none = html`<div class="muted small" style="padding:4px 12px">None yet</div>`;
+  const overview = html`${a(link('#/'), icon('dashboard'), 'Dashboard')}${a(link('#/uptime'), icon('uptime'), 'Uptime')}${a(link('#/tasks'), icon('tasks'), 'Tasks')}`;
+  const pages = html`${a(link('#/storage'), icon('storage'), 'Storage')}${a(link('#/isos'), icon('disc'), 'ISO images')}${a(link('#/network'), icon('network'), 'Network')}
+    ${a(link('#/backups'), icon('archive'), 'Backups')}${a(link('#/devices'), icon('usb'), 'Host devices')}`;
+  setHTML(nav, linked.length ? html`<div class="nav">
+    <div class="nav-section">Servers</div>
+    ${servers.map(n => html`<a href="${link('#/', n.id)}" class="${n.id === S.node ? 'current' : ''}" title="${n.error || ''}"><span class="dot ${n.online ? 'running' : n.online === false ? 'crashed' : ''}"></span>
+      <span class="name">${nodeName(n.id)}</span><span class="meta">${n.online === false ? 'offline' : count(S.machines[n.id] || [])}</span></a>`)}
+    <div class="nav-section">Machines <span style="float:right">${count(all)}</span></div>
+    ${servers.map(n => html`<div class="nav-group">${nodeName(n.id)}</div>${(S.machines[n.id] || []).length ? S.machines[n.id].map(machine) : none}`)}
+    <div class="nav-section">${nodeName()}</div>
+    ${overview}${pages}
+    <div class="nav-section">MyVirt</div>
+    ${a('#/servers', icon('server'), 'Linked servers')}${a('#/settings', icon('settings'), 'Settings')}
+  </div>` : html`<div class="nav">
     <div class="nav-section">Datacenter</div>
-    ${a('#/', icon('dashboard'), 'Dashboard')}
-    ${a('#/uptime', icon('uptime'), 'Uptime')}
-    ${a('#/tasks', icon('tasks'), 'Tasks')}
-    <div class="nav-section">Virtual machines <span style="float:right">${running}/${S.vms.length}</span></div>
-    ${S.vms.length ? S.vms.map(v => a(`#/vm/${v.uuid}`, html`<span class="dot ${v.state}"></span>`, v.name,
-        v.state === 'running' && v.cpu !== null && v.cpu !== undefined ? v.cpu.toFixed(0) + '%' : '', 'vm-link'))
-      : html`<div class="muted small" style="padding:4px 12px">No VMs yet</div>`}
-    <div class="nav-section">${S.hostname}</div>
-    ${a('#/storage', icon('storage'), 'Storage')}
-    ${a('#/isos', icon('disc'), 'ISO images')}
-    ${a('#/network', icon('network'), 'Network')}
-    ${a('#/devices', icon('usb'), 'Host devices')}
-    ${a('#/settings', icon('settings'), 'Settings')}
+    ${overview}
+    <div class="nav-section">Machines <span style="float:right">${count(all)}</span></div>
+    ${all.length ? all.map(machine) : none}
+    <div class="nav-section">${nodeName()}</div>
+    ${pages}${a('#/servers', icon('server'), 'Linked servers')}${a('#/settings', icon('settings'), 'Settings')}
   </div>`);
   nav.onclick = e => { if (e.target.closest('a')) nav.classList.remove('open'); };
+  const nn = $('#node-name');
+  if (nn) { nn.textContent = nodeName(); nn.classList.toggle('remote', !!S.node); }
 }
 
-async function refreshVMs() {
-  try { S.vms = await GET('/api/vms'); renderNav(); } catch (e) { /* shown elsewhere */ }
+async function fetchMachines(node) {
+  const [vms, cts] = await Promise.all([GET('/api/vms', node), GET('/api/containers', node)]);
+  return [...vms, ...cts.containers].map(v => ({ ...v, node })).sort((x, y) => x.name.localeCompare(y.name, undefined, { numeric: true }));
+}
+let navTick = 0;
+async function refreshVMs(everywhere = false) {
+  const others = everywhere === true || navTick++ % 3 === 0;  // other servers less often
+  const get = async node => { try { S.machines[node] = await fetchMachines(node); } catch (e) { /* shown elsewhere */ } };
+  if (others) { try { S.nodes = await GET('/api/nodes'); } catch (e) { /* shown elsewhere */ } }
+  await Promise.all([get(''), ...S.nodes.filter(n => n.manage && n.online !== false && (others || n.id === S.node)).map(n => get(n.id))]);
+  S.vms = S.machines[S.node] || [];
+  renderNav();
 }
 
 async function route() {
@@ -475,8 +539,14 @@ async function route() {
   main.onclick = null; main.onchange = null;
   const token = ++S.token;
   const alive = () => token === S.token;
-  renderNav();
   const parts = (location.hash || '#/').replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
+  const node = (parts[0] || '').startsWith('@') ? parts.shift().slice(1) : '';
+  if (node !== S.node) {  // an open dialog belongs to the server it was opened for
+    [...openDialogs].forEach(close => close(null));
+    S.node = node;
+    S.vms = S.machines[node] || [];
+  }
+  renderNav();
   setHTML(main, html`<div class="muted">Loading…</div>`);
   try {
     switch (parts[0] || 'dashboard') {
@@ -485,7 +555,10 @@ async function route() {
       case 'vm': await viewVM(main, alive, parts[1], parts[2] || 'summary'); break;
       case 'storage': parts[1] ? await viewPool(main, alive, parts[1]) : await viewStorage(main, alive); break;
       case 'isos': await viewIsos(main, alive); break;
-      case 'network': await viewNetwork(main, alive); break;
+      case 'ct': await viewCT(main, alive, parts[1], parts[2] || 'summary'); break;
+      case 'network': parts[1] ? await viewNet(main, alive, parts[1]) : await viewNetwork(main, alive); break;
+      case 'backups': await viewBackups(main, alive); break;
+      case 'servers': await viewServers(main, alive); break;
       case 'devices': await viewDevices(main, alive); break;
       case 'tasks': await viewTasks(main, alive); break;
       case 'settings': await viewSettings(main, alive); break;
@@ -509,7 +582,15 @@ const EVENT_LABEL = {
   vm_defined: 'configuration changed', vm_undefined: 'removed', vm_deleted: 'deleted', vm_cloned: 'cloned',
   disk_resized: 'disk resized', usb_attached: 'USB device attached', usb_detached: 'USB device detached',
   pci_attached: 'PCI device attached', login: 'login', login_failed: 'failed login', service_started: 'MyVirt service started',
-  password_changed: 'password changed',
+  password_changed: 'password changed', vm_firmware_repaired: 'firmware repaired',
+  disk_attached: 'physical disk attached', snapshot_created: 'snapshot taken', snapshot_reverted: 'back at snapshot', snapshot_deleted: 'snapshot deleted',
+  backup_done: 'backed up', backup_failed: 'backup failed', backup_restored: 'restored from backup',
+  ct_created: 'container created', ct_deleted: 'container deleted',
+  vm_moved: 'moved', vm_copied: 'copied', vm_received: 'received',
+  network_created: 'network created', network_changed: 'network changed', network_deleted: 'network deleted',
+  firewall_changed: 'firewall changed', firewall_failed: 'firewall could not be applied', firewall_restored: 'firewall restored',
+  port_forward_added: 'port forward added', port_forward_removed: 'port forward removed',
+  server_linked: 'server linked', server_unlinked: 'server unlinked', server_networks: 'network connection to linked server',
 };
 const eventList = events => events.length ? html`<ul class="events">${events.map(e => html`<li><time title="${fmtTime(e.ts)}">${fmtAgo(e.ts)}</time>
   <span><b>${e.name || ''}</b> ${EVENT_LABEL[e.kind] || e.kind}${e.detail ? html` <span class="muted">– ${e.detail}</span>` : ''}</span></li>`)}</ul>`
@@ -524,12 +605,12 @@ async function viewDashboard(main, alive) {
       <div class="grid cols-4" id="dash-stats"></div>
       <div class="grid cols-2">
         <div class="card"><div class="card-head"><h3>Host</h3></div><div class="card-body" id="dash-host"></div></div>
-        <div class="card"><div class="card-head"><h3>Storage</h3><a href="#/storage" class="small">Manage</a></div><div class="card-body stack" id="dash-storage"></div></div>
+        <div class="card"><div class="card-head"><h3>Storage</h3><a href="${link('#/storage')}" class="small">Manage</a></div><div class="card-body stack" id="dash-storage"></div></div>
       </div>
       <div class="row"><h2 class="grow">Host performance</h2><span id="dash-range"></span></div>
       <div class="grid cols-2">${chartCard('h-cpu', 'CPU usage')}${chartCard('h-mem', 'Memory usage')}${chartCard('h-net', 'Network traffic (physical NICs)')}${chartCard('h-disk', 'Disk I/O')}</div>
       <div class="grid cols-2">
-        <div class="card"><div class="card-head"><h3>Virtual machines</h3><a href="#/uptime" class="small">Uptime report</a></div><div class="card-body flush table-wrap" id="dash-vms"></div></div>
+        <div class="card"><div class="card-head"><h3>Machines</h3><a href="${link('#/uptime')}" class="small">Uptime report</a></div><div class="card-body flush table-wrap" id="dash-vms"></div></div>
         <div class="card"><div class="card-head"><h3>Recent events</h3></div><div class="card-body" id="dash-events"></div></div>
       </div>
     </div>`);
@@ -537,8 +618,7 @@ async function viewDashboard(main, alive) {
   async function load() {
     const d = await GET('/api/dashboard');
     if (!alive()) return;
-    if (S.hostname !== d.host.hostname) { S.hostname = d.host.hostname; renderNav(); }
-    const nn = $('#node-name'); if (nn) nn.textContent = d.host.hostname;
+    if (!S.node && S.hostname !== d.host.hostname) { S.hostname = d.host.hostname; renderNav(); }
     const h = d.host, cur = h.current || {};
     const probs = $('#dash-problems'), plist = d.problems || [];
     probs.hidden = !plist.length;
@@ -546,7 +626,7 @@ async function viewDashboard(main, alive) {
     setHTML($('#dash-stats'), html`
       <div class="card stat"><div class="label">CPU</div><div class="value">${fmtPct(cur.cpu)}</div><div class="sub">${h.cpus} threads · load ${h.load.map(x => x.toFixed(2)).join(' ')}</div></div>
       <div class="card stat"><div class="label">Memory</div><div class="value">${fmtPct(h.mem_used / h.mem_total * 100, 0)}</div><div class="sub">${fmtBytes(h.mem_used)} of ${fmtBytes(h.mem_total)}</div></div>
-      <div class="card stat"><div class="label">Virtual machines</div><div class="value">${d.vms.running} <span class="muted" style="font-size:16px">/ ${d.vms.total} running</span></div><div class="sub">${d.vms.vcpus_allocated} vCPUs · ${fmtBytes(d.vms.mem_allocated)} RAM assigned</div></div>
+      <div class="card stat"><div class="label">Machines</div><div class="value">${d.vms.running} <span class="muted" style="font-size:16px">/ ${d.vms.total} running</span></div><div class="sub">${d.vms.containers ? `${d.vms.total - d.vms.containers} VMs, ${d.vms.containers} containers · ` : ''}${d.vms.vcpus_allocated} vCPUs · ${fmtBytes(d.vms.mem_allocated)} RAM assigned</div></div>
       <div class="card stat"><div class="label">Host uptime</div><div class="value">${fmtDur(h.uptime)}</div><div class="sub">since ${fmtTime(Date.now() / 1000 - h.uptime)}</div></div>`);
     setHTML($('#dash-host'), html`<dl class="kv">
       <dt>Hostname</dt><dd>${h.hostname}</dd>
@@ -564,10 +644,10 @@ async function viewDashboard(main, alive) {
       ${d.filesystems.map(f => html`<div><div class="row"><b class="mono">${f.mount}</b><span class="muted small">${f.device} · ${f.fstype}</span></div>${usageBar(f.used, f.total)}</div>`)}`);
     const vms = d.vms.list;
     setHTML($('#dash-vms'), vms.length ? html`<table class="tbl"><thead><tr><th>Name</th><th>Status</th><th>Uptime</th><th class="right">CPU</th><th>Memory</th></tr></thead><tbody>
-      ${vms.map(v => html`<tr class="clickable" data-vm="${v.uuid}"><td><b>${v.name}</b></td><td>${badge(v.state)}</td><td class="nowrap">${fmtDur(v.uptime)}</td>
+      ${vms.map(v => html`<tr class="clickable" data-go="${guestLink({ ...v, node: S.node })}"><td><b>${v.name}</b>${v.type === 'ct' ? html` <span class="muted small">CT</span>` : ''}</td><td>${badge(v.state)}</td><td class="nowrap">${fmtDur(v.uptime)}</td>
         <td class="right nowrap">${v.state === 'running' ? fmtPct(v.cpu) : '–'}</td>
         <td>${v.state === 'running' && v.mem_total ? usageBar(v.mem_used || 0, v.mem_total) : html`<span class="muted">${fmtMiB(v.memory_mb)}</span>`}</td></tr>`)}
-      </tbody></table>` : html`<div class="empty">No VMs yet. <a href="#" id="dash-create">Create your first VM</a></div>`);
+      </tbody></table>` : html`<div class="empty">No machines yet. <a href="#" id="dash-create">Create the first one</a></div>`);
     const dc = $('#dash-create'); if (dc) dc.onclick = e => { e.preventDefault(); createWizard(); };
     setHTML($('#dash-events'), eventList(d.events));
     $('#dash-updated').textContent = 'Updated ' + new Date().toLocaleTimeString();
@@ -581,8 +661,8 @@ async function viewDashboard(main, alive) {
   main.onclick = e => {
     const r = e.target.closest('[data-range]');
     if (r) { range = r.dataset.range; loadCharts(); return; }
-    const tr = e.target.closest('[data-vm]');
-    if (tr) go('#/vm/' + tr.dataset.vm);
+    const tr = e.target.closest('[data-go]');
+    if (tr) location.hash = tr.dataset.go;
   };
   await Promise.all([load(), loadCharts()]);
   every(10000, () => load().catch(() => {}));
@@ -607,16 +687,16 @@ async function viewUptime(main, alive) {
     if (!alive()) return;
     setHTML($('#up-range'), rangeButtons(range, ['24h', '7d', '30d']));
     setHTML($('#up-body'), html`
-      <div class="notice info small">Bars show the share of time each VM was running per slot (${fmtDur(d.segment_seconds)} each). Grey = no data (VM did not exist yet, or the host/MyVirt was off).
-        Enable <b>Start at boot</b> in a VM's options so it comes back automatically after a host reboot.</div>
+      <div class="notice info small">Bars show the share of time each machine was running per slot (${fmtDur(d.segment_seconds)} each). Grey = no data (it did not exist yet, or the host/MyVirt was off).
+        Enable <b>Start at boot</b> in the options of a machine so it comes back automatically after a host reboot.</div>
       <div class="card"><div class="card-head"><h3>Host & MyVirt service</h3></div>
-        <div class="uptime-row"><div><b>${S.hostname}</b><div class="muted small">monitoring active</div></div>${barHtml(d.host.bars, d.start, d.segment_seconds)}<div class="right"><b>${pct(d.host.availability)}</b></div></div>
+        <div class="uptime-row"><div><b>${nodeName()}</b><div class="muted small">monitoring active</div></div>${barHtml(d.host.bars, d.start, d.segment_seconds)}<div class="right"><b>${pct(d.host.availability)}</b></div></div>
       </div>
-      <div class="card"><div class="card-head"><h3>Virtual machines</h3></div>
+      <div class="card"><div class="card-head"><h3>Machines</h3></div>
         ${d.vms.length ? d.vms.map(v => html`<div class="uptime-row">
-          <div><a href="#/vm/${v.uuid}"><b>${v.name}</b></a><div class="small row" style="gap:6px">${badge(v.state)} ${v.uptime ? html`<span class="muted">up ${fmtDur(v.uptime)}</span>` : ''}${v.autostart ? html`<span class="muted" title="Starts automatically when the host boots">· autostart</span>` : ''}</div></div>
+          <div><a href="${guestLink({ ...v, node: S.node })}"><b>${v.name}</b></a><div class="small row" style="gap:6px">${badge(v.state)} ${v.uptime ? html`<span class="muted">up ${fmtDur(v.uptime)}</span>` : ''}${v.autostart ? html`<span class="muted" title="Starts automatically when the host boots">· autostart</span>` : ''}</div></div>
           ${barHtml(v.bars, d.start, d.segment_seconds)}
-          <div class="right"><b>${pct(v.availability)}</b></div></div>`) : html`<div class="empty">No VMs</div>`}
+          <div class="right"><b>${pct(v.availability)}</b></div></div>`) : html`<div class="empty">No machines</div>`}
       </div>`);
   }
   main.onclick = e => { const r = e.target.closest('[data-range]'); if (r) { range = r.dataset.range; load(); } };
@@ -631,10 +711,10 @@ async function viewVM(main, alive, uuid, tab) {
   let vm = await GET(`/api/vms/${uuid}`);
   if (!alive()) return;
   let range = '1h';
-  const tabs = [['summary', 'Summary'], ['console', 'Console'], ['hardware', 'Hardware'], ['options', 'Options']];
+  const tabs = [['summary', 'Summary'], ['console', 'Console'], ['hardware', 'Hardware'], ['snapshots', 'Snapshots'], ['backups', 'Backups'], ['firewall', 'Firewall'], ['options', 'Options']];
   setHTML(main, html`
     <div class="page-head"><h1 id="vm-title"></h1><div class="actions" id="vm-actions"></div></div>
-    <div class="tabs">${tabs.map(([k, l]) => html`<a href="#/vm/${uuid}/${k}" class="${k === tab ? 'active' : ''}">${l}</a>`)}</div>
+    <div class="tabs">${tabs.map(([k, l]) => html`<a href="${link(`#/vm/${uuid}/${k}`)}" class="${k === tab ? 'active' : ''}">${l}</a>`)}</div>
     <div id="vm-pending" style="margin-bottom:14px" hidden></div>
     <div id="vm-tab"></div>`);
   const body = $('#vm-tab');
@@ -652,6 +732,7 @@ async function viewVM(main, alive, uuid, tab) {
     btns.push(html`<div class="menu"><button class="icon" data-act="more" title="More">${icon('more')}</button>
       <div class="menu-list" id="vm-more" hidden>
         <button data-act="clone">${icon('copy')} Clone…</button>
+        <button data-act="move">${icon('move')} Move or copy to a server…</button>
         <button data-act="delete" class="danger">${icon('trash')} Delete…</button>
       </div></div>`);
     setHTML($('#vm-actions'), html`${btns}`);
@@ -681,6 +762,9 @@ async function viewVM(main, alive, uuid, tab) {
     if (tab === 'console') return tabConsole();
     if (tab === 'hardware') return tabHardware();
     if (tab === 'options') return tabOptions();
+    if (tab === 'snapshots') return tabSnapshots(body, alive, vm, `/api/vms/${uuid}`, () => { reload(); refreshVMs(); });
+    if (tab === 'backups') return tabGuestBackups(body, alive, vm);
+    if (tab === 'firewall') return tabFirewall(body, alive, vm);
   }
 
   // ---------------- summary
@@ -729,7 +813,7 @@ async function viewVM(main, alive, uuid, tab) {
       setHTML(body, html`<div class="notice">The VM is not running. <button class="ok" data-power="start">${icon('play')} Start</button></div>`);
       return;
     }
-    setHTML(body, html`<iframe class="console-frame" src="/console?vm=${encodeURIComponent(uuid)}&embed=1" title="Console" allow="clipboard-read; clipboard-write; fullscreen" allowfullscreen></iframe>`);
+    setHTML(body, html`<iframe class="console-frame" src="/console?vm=${encodeURIComponent(uuid)}&node=${S.node}&embed=1" title="Console" allow="clipboard-read; clipboard-write; fullscreen" allowfullscreen></iframe>`);
   }
 
   // ---------------- hardware
@@ -748,14 +832,17 @@ async function viewVM(main, alive, uuid, tab) {
             ${iso ? html`<button class="sm" data-act="cd-eject" data-target="${d.target}">Eject</button>` : ''}
             <button class="sm danger" data-act="disk-remove" data-target="${d.target}" data-kind="cdrom">Remove</button>`));
       } else {
-        rows.push(row(`Hard disk (${d.target})`, html`<div>${fmtBytes(d.capacity)} <span class="muted small">· ${d.bus} · ${d.format || ''}${d.pool ? ' · pool ' + d.pool : ''}</span></div><div class="mono muted small">${d.path || ''}</div>`,
+        rows.push(d.physical ? row(`Physical disk (${d.target})`, html`<div>${d.capacity ? fmtBytes(d.capacity) : ''} <span class="muted small">· ${d.bus} · the whole disk belongs to this VM</span> ${d.present ? '' : html`<span class="badge bad">not connected</span>`}</div><div class="mono muted small">${(d.path || '').split('/').pop()}</div>`,
+          html`<button class="sm danger" data-act="disk-remove" data-target="${d.target}" data-kind="physical">Detach</button>`)
+          : row(`Hard disk (${d.target})`, html`<div>${fmtBytes(d.capacity)} <span class="muted small">· ${d.bus} · ${d.format || ''}${d.pool ? ' · pool ' + d.pool : ''}</span></div><div class="mono muted small">${d.path || ''}</div>`,
           html`<button class="sm" data-act="disk-resize" data-target="${d.target}" data-cap="${d.capacity || 0}">Resize</button>
             <button class="sm danger" data-act="disk-remove" data-target="${d.target}" data-kind="disk">Detach</button>`));
       }
     }
     for (const n of vm.nics) {
       rows.push(row('Network', html`<span class="mono">${n.mac}</span> <span class="muted small">· ${n.type} ${n.source} · ${n.model}${n.tap ? ' · ' + n.tap : ''}</span>`,
-        html`<button class="sm danger" data-act="nic-remove" data-mac="${n.mac}">Remove</button>`));
+        html`<button class="sm" data-act="nic-change" data-mac="${n.mac}" data-net="${n.type}:${n.source}">Change network</button>
+          <button class="sm danger" data-act="nic-remove" data-mac="${n.mac}">Remove</button>`));
     }
     for (const u of vm.usb) {
       rows.push(row('USB device', html`${u.name} <span class="mono muted small">${u.id}</span> ${u.present ? '' : html`<span class="badge warn">not plugged in</span>`}`,
@@ -768,6 +855,7 @@ async function viewVM(main, alive, uuid, tab) {
       <div class="card-head"><h3>Hardware</h3>
         <div class="row">
           <button class="sm" data-act="add-disk">${icon('plus')} Hard disk</button>
+          <button class="sm" data-act="add-physical">${icon('plus')} Physical disk</button>
           <button class="sm" data-act="add-cd">${icon('plus')} CD/DVD</button>
           <button class="sm" data-act="add-nic">${icon('plus')} Network</button>
           <button class="sm" data-act="add-usb">${icon('plus')} USB device</button>
@@ -833,13 +921,6 @@ async function viewVM(main, alive, uuid, tab) {
     const list = await GET('/api/isos');
     return [...(withEmpty ? [{ value: '', label: '(empty)' }] : []), ...list.map(i => ({ value: i.name, label: `${i.name} (${fmtBytes(i.size)})` }))];
   };
-  const networkOptions = async () => {
-    const n = await GET('/api/networks');
-    return [...n.networks.map(x => ({ value: 'network:' + x.name, label: x.vpn ? `VPN: ${x.vpn} – internet through WireGuard (network ${x.name}${x.active ? '' : ', inactive'})` : `Virtual network: ${x.name} (${x.forward}${x.active ? '' : ', inactive'})` })),
-      ...n.bridges.map(b => ({ value: 'bridge:' + b, label: `Host bridge: ${b} (VM gets an IP from your LAN)` }))];
-  };
-  const NIC_MODELS = [{ value: 'virtio', label: 'VirtIO (best performance, Linux / Windows with drivers)' }, { value: 'e1000e', label: 'Intel e1000e (works without drivers)' }, { value: 'e1000', label: 'Intel e1000' }, { value: 'rtl8139', label: 'Realtek RTL8139' }];
-  const BUS_OPTIONS = [{ value: 'virtio', label: 'VirtIO block (fastest)' }, { value: 'scsi', label: 'VirtIO SCSI (supports TRIM)' }, { value: 'sata', label: 'SATA (works without drivers)' }];
 
   async function hwAction(act, el) {
     const t = el.dataset.target;
@@ -866,7 +947,11 @@ async function viewVM(main, alive, uuid, tab) {
         }));
       }
       case 'disk-remove': {
-        const isCd = el.dataset.kind === 'cdrom';
+        const isCd = el.dataset.kind === 'cdrom', isPhysical = el.dataset.kind === 'physical';
+        if (isPhysical) {
+          if (!(await confirmDialog(`Detach physical disk ${t}`, 'The VM loses the disk; the data on it stays untouched and the server can use it again.', { okLabel: 'Detach', danger: true }))) return;
+          return after(await run(() => DEL(`/api/vms/${uuid}/disks/${t}`), 'Detached'));
+        }
         return after(await formModal({
           title: isCd ? `Remove CD/DVD drive ${t}` : `Detach disk ${t}`, okLabel: isCd ? 'Remove' : 'Detach', danger: true,
           intro: isCd ? 'The drive is removed from the VM configuration.' : 'The disk is detached from the VM. You can keep the image file in its storage pool or delete it permanently.',
@@ -908,6 +993,14 @@ async function viewVM(main, alive, uuid, tab) {
           ],
           onSubmit: v => POST(`/api/vms/${uuid}/nics`, v).then(r => { toast('Network interface added', 'ok'); return r; }),
         }));
+      case 'nic-change':
+        return after(await formModal({
+          title: 'Change network', wide: true, intro: 'The card keeps its MAC address. A running VM sees this like a cable that is plugged into another socket.',
+          fields: [{ name: 'network', label: 'Connect to', type: 'select', value: el.dataset.net, options: await networkOptions(), full: true }],
+          onSubmit: v => PUT(`/api/vms/${uuid}/nics/${el.dataset.mac}`, v).then(r => { toast('Network changed', 'ok'); return r; }),
+        }));
+      case 'add-physical': return after(await physicalDiskDialog(vm));
+      case 'move': $('#vm-more').hidden = true; return moveDialog(vm);
       case 'nic-remove':
         if (!(await confirmDialog('Remove network interface', html`Remove interface <b class="mono">${el.dataset.mac}</b>?`, { okLabel: 'Remove', danger: true }))) return;
         return after(await run(() => DEL(`/api/vms/${uuid}/nics/${el.dataset.mac}`), 'Interface removed'));
@@ -926,7 +1019,7 @@ async function viewVM(main, alive, uuid, tab) {
         }));
       case 'save-boot': return body._saveBoot && body._saveBoot();
       case 'open-console':
-        window.open(`/console?vm=${encodeURIComponent(uuid)}`, 'console-' + uuid, 'width=1100,height=760');
+        window.open(`/console?vm=${encodeURIComponent(uuid)}&node=${S.node}`, 'console-' + uuid, 'width=1100,height=760');
         return;
       case 'more': { const m = $('#vm-more'); m.hidden = !m.hidden; return; }
       case 'clone': {
@@ -1017,6 +1110,16 @@ async function attachPci(vm, dev) {
   return run(() => POST(`/api/vms/${vm.uuid}/pci`, { address: dev.address, force }), `${dev.address} attached to ${vm.name}`);
 }
 
+const NIC_MODELS = [{ value: 'virtio', label: 'VirtIO (best performance, Linux / Windows with drivers)' }, { value: 'e1000e', label: 'Intel e1000e (works without drivers)' }, { value: 'e1000', label: 'Intel e1000' }, { value: 'rtl8139', label: 'Realtek RTL8139' }];
+const BUS_OPTIONS = [{ value: 'virtio', label: 'VirtIO block (fastest)' }, { value: 'scsi', label: 'VirtIO SCSI (supports TRIM)' }, { value: 'sata', label: 'SATA (works without drivers)' }];
+
+async function networkOptions(node = S.node) {
+  const n = await GET('/api/networks', node);
+  const kind = { nat: 'NAT', routed: 'routed', route: 'routed', open: 'routed', isolated: 'isolated' };
+  return [...n.networks.map(x => ({ value: 'network:' + x.name, label: (x.vpn ? `VPN "${x.vpn}" – internet only through WireGuard (${x.name})` : `${x.name} – virtual network (${kind[x.forward] || x.forward})`) + (x.active ? '' : ', stopped') })),
+    ...n.bridges.map(b => ({ value: 'bridge:' + b, label: `Host bridge ${b} – gets an address from your LAN` }))];
+}
+
 async function pciAttachDialog(vm) {
   const p = await GET('/api/host/pci');
   if (!p.iommu) {
@@ -1033,10 +1136,10 @@ async function pciAttachDialog(vm) {
   return attachPci(vm, p.devices.find(d => d.address === address));
 }
 
-function watchTask(id, onDone) {
+function watchTask(id, onDone, node = S.node) {
   const t = setInterval(async () => {
     try {
-      const list = await GET('/api/tasks');
+      const list = await GET('/api/tasks', node);
       const task = list.find(x => x.id === id);
       if (!task || task.status === 'running') return;
       clearInterval(t);
@@ -1044,157 +1147,6 @@ function watchTask(id, onDone) {
       if (onDone) onDone(task);
     } catch (e) { clearInterval(t); }
   }, 2000);
-}
-
-// =====================================================================
-// Create VM wizard
-// =====================================================================
-async function createWizard() {
-  const [isoList, pools, nets] = await Promise.all([GET('/api/isos'), GET('/api/storage/pools'), GET('/api/networks')]).catch(e => { toast(e.message, 'error'); return [null, null, null]; });
-  if (!isoList) return;
-  const diskPools = pools.filter(p => p.active && p.name !== 'myvirt-isos');
-  const netOpts = [...nets.networks.map(x => ({ value: 'network:' + x.name, label: x.vpn ? `VPN – through WireGuard connection "${x.vpn}"${x.active ? '' : ' (inactive)'}` : `NAT – virtual network "${x.name}"${x.active ? '' : ' (inactive)'}` })),
-    ...nets.bridges.map(b => ({ value: 'bridge:' + b, label: `Bridged – host bridge ${b} (IP from your LAN)` })),
-    { value: 'none', label: 'No network' }];
-  const w = {
-    name: '', description: '', os_type: 'linux', iso: isoList[0] ? isoList[0].name : '', driver_iso: '',
-    firmware: 'bios', disk_mode: 'new', disk_gb: 32, disk_pool: 'myvirt-images', disk_bus: 'virtio', existing_disk: '',
-    vcpus: 2, memory_mb: 2048, network: netOpts[0].value, nic_model: 'virtio', autostart: false, start: true,
-  };
-  const applyOsDefaults = () => {
-    if (w.os_type === 'windows11') Object.assign(w, { firmware: 'uefi-secure', disk_bus: 'sata', nic_model: 'e1000e', memory_mb: Math.max(w.memory_mb, 4096), disk_gb: Math.max(w.disk_gb, 64), vcpus: Math.max(w.vcpus, 2) });
-    else if (w.os_type === 'windows') Object.assign(w, { firmware: 'uefi', disk_bus: 'sata', nic_model: 'e1000e', memory_mb: Math.max(w.memory_mb, 4096), disk_gb: Math.max(w.disk_gb, 64) });
-    else if (w.os_type === 'linux') Object.assign(w, { firmware: 'bios', disk_bus: 'virtio', nic_model: 'virtio' });
-    else Object.assign(w, { firmware: 'bios', disk_bus: 'sata', nic_model: 'e1000e' });
-  };
-  let volumes = null;
-  const STEPS = ['General', 'OS', 'System', 'Disk', 'CPU & memory', 'Network', 'Confirm'];
-  let step = 0;
-  const isoOpts = withNone => [...(withNone ? [{ value: '', label: '(none)' }] : []), ...isoList.map(i => ({ value: i.name, label: `${i.name} (${fmtBytes(i.size)})` }))];
-  const f = (o) => fieldHtml({ ...o, value: w[o.name] });
-
-  const m = shell('Create virtual machine', { wide: true });
-  m.steps.hidden = false;
-
-  async function render() {
-    setHTML(m.steps, html`${STEPS.map((s, i) => html`<span class="${i === step ? 'on' : i < step ? 'done' : ''}">${i + 1}. ${s}</span>`)}`);
-    let content;
-    switch (step) {
-      case 0: content = html`<div class="form-grid">
-          ${f({ name: 'name', label: 'Name', placeholder: 'e.g. web-01', hint: 'Letters, digits, . _ -' })}
-          ${f({ name: 'os_type', label: 'Guest OS type', type: 'select', options: Object.entries(OS_LABEL).map(([value, label]) => ({ value, label })), hint: 'Sets sensible defaults for the next steps' })}
-          ${f({ name: 'description', label: 'Notes (optional)', type: 'textarea', full: true })}
-        </div>`; break;
-      case 1: content = html`<div class="form-grid">
-          ${f({ name: 'iso', label: 'Installation ISO', type: 'select', options: isoOpts(true), full: true, hint: isoList.length ? 'Upload more on the ISO images page' : 'No ISOs yet – upload one on the ISO images page first (you can also add it later)' })}
-          ${w.os_type.startsWith('windows') ? f({ name: 'driver_iso', label: 'Second CD: VirtIO driver ISO (optional)', type: 'select', options: isoOpts(true), full: true, hint: 'Only needed if you pick VirtIO disk/network below. virtio-win.iso can be downloaded via the ISO page.' }) : ''}
-        </div>`; break;
-      case 2: content = html`<div class="form-grid">
-          ${f({ name: 'firmware', label: 'Firmware', type: 'select', options: Object.entries(FW_LABEL).map(([value, label]) => ({ value, label })), full: true, hint: w.os_type === 'windows11' ? 'Windows 11 always gets UEFI + Secure Boot and an emulated TPM 2.0.' : 'Use UEFI for modern OSes; BIOS for maximum compatibility.' })}
-          <div class="full muted small">Machine type: q35 (PCIe) · CPU: host passthrough · QEMU guest agent channel, VirtIO RNG and memory balloon are added automatically.</div>
-        </div>`; break;
-      case 3: content = html`<div class="form-grid">
-          ${f({ name: 'disk_mode', label: 'Disk', type: 'select', options: [{ value: 'new', label: 'Create a new disk' }, { value: 'existing', label: 'Use an existing volume (e.g. a cloud image)' }, { value: 'none', label: 'No disk' }], full: true })}
-          ${w.disk_mode === 'new' ? html`
-            ${f({ name: 'disk_gb', label: 'Size (GiB)', type: 'number', min: 1, step: 1, hint: 'Thin-provisioned qcow2 – only used space takes room on the host' })}
-            ${f({ name: 'disk_pool', label: 'Storage pool', type: 'select', options: diskPools.map(p => ({ value: p.name, label: `${p.name} (${fmtBytes(p.available)} free)` })) })}` : ''}
-          ${w.disk_mode === 'existing' ? f({ name: 'existing_disk', label: 'Volume', type: 'select', full: true, options: volumes && volumes.length ? volumes : [{ value: '', label: volumes ? 'No unused volumes found' : 'Loading…' }] }) : ''}
-          ${w.disk_mode !== 'none' ? f({ name: 'disk_bus', label: 'Bus', type: 'select', options: [{ value: 'virtio', label: 'VirtIO block (fastest)' }, { value: 'scsi', label: 'VirtIO SCSI (TRIM support)' }, { value: 'sata', label: 'SATA (no drivers needed)' }], hint: w.os_type.startsWith('windows') ? 'Windows needs the VirtIO driver ISO during setup to see VirtIO disks.' : '' }) : ''}
-        </div>`; break;
-      case 4: content = html`<div class="form-grid">
-          ${f({ name: 'vcpus', label: 'Virtual CPUs', type: 'number', min: 1, max: 512 })}
-          ${f({ name: 'memory_mb', label: 'Memory (MiB)', type: 'number', min: 256, step: 256, hint: '1024 MiB = 1 GiB' })}
-        </div>`; break;
-      case 5: content = html`<div class="form-grid">
-          ${f({ name: 'network', label: 'Network', type: 'select', options: netOpts, full: true, hint: 'NAT: VM can reach the internet but is hidden behind the host. Bridged: VM is a full member of your LAN.' })}
-          ${w.network !== 'none' ? f({ name: 'nic_model', label: 'Model', type: 'select', full: true, options: [{ value: 'virtio', label: 'VirtIO (best performance)' }, { value: 'e1000e', label: 'Intel e1000e (works without drivers)' }, { value: 'e1000', label: 'Intel e1000' }, { value: 'rtl8139', label: 'Realtek RTL8139' }] }) : ''}
-        </div>`; break;
-      case 6: content = html`<dl class="kv">
-          <dt>Name</dt><dd><b>${w.name}</b></dd>
-          <dt>OS type</dt><dd>${OS_LABEL[w.os_type]}</dd>
-          <dt>ISO</dt><dd>${w.iso || '–'}${w.driver_iso ? ' + ' + w.driver_iso : ''}</dd>
-          <dt>Firmware</dt><dd>${FW_LABEL[w.os_type === 'windows11' ? 'uefi-secure' : w.firmware]}${w.os_type === 'windows11' ? ' · TPM 2.0' : ''}</dd>
-          <dt>Disk</dt><dd>${w.disk_mode === 'new' ? `${w.disk_gb} GiB on ${w.disk_pool} (${w.disk_bus})` : w.disk_mode === 'existing' ? `${w.existing_disk} (${w.disk_bus})` : 'none'}</dd>
-          <dt>CPU / RAM</dt><dd>${w.vcpus} vCPUs · ${fmtMiB(w.memory_mb)}</dd>
-          <dt>Network</dt><dd>${w.network}${w.network !== 'none' ? ' (' + w.nic_model + ')' : ''}</dd>
-        </dl>
-        <div class="stack" style="gap:8px">
-          ${f({ name: 'start', label: 'Start the VM after creation', type: 'checkbox' })}
-          ${f({ name: 'autostart', label: 'Start at boot (start automatically when the host boots)', type: 'checkbox' })}
-        </div>`; break;
-    }
-    setHTML(m.content, content);
-    setHTML(m.foot, html`<button type="button" data-w="cancel">Cancel</button><span class="grow"></span>
-      ${step > 0 ? html`<button type="button" data-w="back">Back</button>` : ''}
-      ${step < STEPS.length - 1 ? html`<button type="submit" class="primary">Next</button>` : html`<button type="submit" class="primary">${icon('plus')} Create</button>`}`);
-    const first = $('input:not([type=checkbox]), select', m.content);
-    if (first && step === 0) first.focus();
-    if (step === 3 && w.disk_mode === 'existing' && volumes === null) loadVolumes();
-  }
-  async function loadVolumes() {
-    volumes = [];
-    for (const p of diskPools) {
-      try {
-        const vols = await GET(`/api/storage/pools/${encodeURIComponent(p.name)}/volumes`);
-        vols.filter(v => !v.used_by.length).forEach(v => volumes.push({ value: v.path, label: `${p.name}/${v.name} (${fmtBytes(v.capacity)}, ${v.format})` }));
-      } catch (e) { /* ignore */ }
-    }
-    if (!w.existing_disk && volumes.length) w.existing_disk = volumes[0].value;
-    if (step === 3) render();
-  }
-  function collect() {
-    $$('[name]', m.content).forEach(el => {
-      const k = el.name;
-      if (!(k in w)) return;
-      if (el.type === 'checkbox') w[k] = el.checked;
-      else if (el.type === 'number') w[k] = Number(el.value);
-      else w[k] = el.value;
-    });
-  }
-  m.content.addEventListener('change', e => {
-    const n = e.target.name;
-    if (n === 'os_type') { collect(); applyOsDefaults(); render(); }
-    else if (n === 'disk_mode' || n === 'network') { collect(); render(); }
-  });
-  function validate() {
-    if (step === 0 && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/.test(w.name)) throw new Error('Please enter a valid name (letters, digits, . _ -)');
-    if (step === 0 && S.vms.some(v => v.name === w.name)) throw new Error('A VM with this name already exists');
-    if (step === 3 && w.disk_mode === 'new' && !(w.disk_gb > 0)) throw new Error('Disk size must be greater than 0');
-    if (step === 3 && w.disk_mode === 'existing' && !w.existing_disk) throw new Error('Select a volume');
-    if (step === 4 && (!(w.vcpus >= 1) || !(w.memory_mb >= 128))) throw new Error('Check CPU and memory values');
-  }
-  m.foot.addEventListener('click', e => {
-    const b = e.target.closest('[data-w]');
-    if (!b) return;
-    if (b.dataset.w === 'cancel') m.close(null);
-    if (b.dataset.w === 'back') { collect(); m.error(''); step--; render(); }
-  });
-  m.form.onsubmit = async e => {
-    e.preventDefault();
-    collect();
-    try { validate(); } catch (ex) { m.error(ex.message); return; }
-    m.error('');
-    if (step < STEPS.length - 1) { step++; render(); return; }
-    const payload = {
-      name: w.name, description: w.description, os_type: w.os_type, firmware: w.firmware, vcpus: w.vcpus, memory_mb: w.memory_mb,
-      disk_gb: w.disk_mode === 'new' ? w.disk_gb : 0, disk_pool: w.disk_pool, disk_bus: w.disk_bus,
-      existing_disk: w.disk_mode === 'existing' ? w.existing_disk : null,
-      iso: w.iso || null, driver_iso: w.os_type.startsWith('windows') && w.driver_iso ? w.driver_iso : null,
-      network: w.network, nic_model: w.nic_model, autostart: w.autostart, start: w.start,
-    };
-    const btn = $('button[type=submit]', m.foot);
-    btn.disabled = true;
-    try {
-      const r = await POST('/api/vms', payload);
-      m.close(r);
-      toast(`VM ${r.name} created${r.started ? ' and started' : ''}`, 'ok');
-      showNote(r);
-      if (r.warning) toast(r.warning, 'error', 10000);
-      await refreshVMs();
-      go(`#/vm/${r.uuid}/${r.started ? 'console' : 'summary'}`);
-    } catch (ex) { m.error(ex.message); btn.disabled = false; }
-  };
-  render();
 }
 
 // =====================================================================
@@ -1256,7 +1208,7 @@ async function viewPool(main, alive, name) {
     const p = pools.find(x => x.name === name);
     if (!p) throw new Error('Pool not found');
     setHTML(main, html`
-      <div class="page-head"><h1><a href="#/storage">Storage</a> / ${name}</h1><div class="actions"><button class="primary" data-act="add-vol">${icon('plus')} Create volume</button></div></div>
+      <div class="page-head"><h1><a href="${link('#/storage')}">Storage</a> / ${name}</h1><div class="actions"><button class="primary" data-act="add-vol">${icon('plus')} Create volume</button></div></div>
       <div class="stack">
         <div class="card"><div class="card-body row" style="gap:24px">
           <div><div class="muted small">Path</div><div class="mono">${p.path}</div></div>
@@ -1306,7 +1258,7 @@ function uploadIso(file, entry) {
   return new Promise((resolve, reject) => {
     const x = new XMLHttpRequest();
     entry.xhr = x;
-    x.open('PUT', '/api/isos/upload?name=' + encodeURIComponent(file.name));
+    x.open('PUT', viaNode('/api/isos/upload?name=' + encodeURIComponent(file.name), entry.node));
     x.setRequestHeader('X-MyVirt', '1');
     x.setRequestHeader('Content-Type', 'application/octet-stream');
     x.upload.onprogress = e => { if (e.lengthComputable) { entry.progress = e.loaded / e.total * 100; entry.loaded = e.loaded; } };
@@ -1319,9 +1271,9 @@ function uploadIso(file, entry) {
     x.send(file);
   });
 }
-async function startUploads(files, onChange) {
+async function startUploads(files, onChange, node = S.node) {
   for (const file of files) {
-    const entry = { name: file.name, size: file.size, progress: 0, loaded: 0, status: 'uploading', error: '' };
+    const entry = { name: file.name, size: file.size, progress: 0, loaded: 0, status: 'uploading', error: '', node };
     uploads.unshift(entry);
     onChange();
     try { await uploadIso(file, entry); entry.status = 'done'; entry.progress = 100; toast(`${file.name} uploaded`, 'ok'); }
@@ -1397,387 +1349,11 @@ async function viewIsos(main, alive) {
 }
 
 // =====================================================================
-// Network
-// =====================================================================
-// Host bridges are changed by a root helper with automatic rollback: after the
-// change the browser must reach the server again and confirm, otherwise the
-// old settings come back after ~2 minutes.
-async function fetchJSON(method, path, body, ms = 4000) {
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), ms);
-  try {
-    const opts = { method, headers: { 'X-MyVirt': '1' }, credentials: 'same-origin', signal: ctl.signal, cache: 'no-store' };
-    if (body !== undefined) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
-    const r = await fetch(path, opts);
-    const d = await r.json().catch(() => ({}));
-    if (!r.ok) throw Object.assign(new Error(d.detail || r.statusText), { status: r.status });
-    return d;
-  } finally { clearTimeout(timer); }
-}
-
-const HOSTNET_STEPS = {
-  working: 'Applying the new network settings…',
-  waiting_confirm: 'Applied. Checking that this browser can still reach the server…',
-};
-
-function hostnetProgress(nonce, title) {
-  return new Promise(resolve => {
-    let box, closeFn, finished = false, confirmed = false, unreachableSince = null, dismissed = false;
-    const started = Date.now();
-    // Closing the dialog must not stop the confirmation – an unconfirmed change
-    // would be rolled back – so polling continues and the result becomes a toast.
-    modal({
-      title, body: html`<div class="stack"><div id="hn-msg">Starting…</div><div class="progress"><span id="hn-bar" style="width:5%"></span></div>
-        <div class="muted small" id="hn-hint">The connection to the server may drop for a few seconds. Keep this page open – if the server cannot be reached for 2 minutes, the previous network settings are restored automatically.</div></div>`,
-      buttons: [],
-      onMount: (form, m) => { box = form; closeFn = m.close; },
-    }).then(() => {
-      if (finished) return;
-      dismissed = true;
-      toast('The network change continues in the background – keep this tab open until it finishes.', 'info', 8000);
-      resolve(null);
-    });
-    const show = (msg, pct, hint) => {
-      if (!box) return;
-      $('#hn-msg', box).textContent = msg;
-      if (pct !== undefined) $('#hn-bar', box).style.width = pct + '%';
-      if (hint !== undefined) $('#hn-hint', box).textContent = hint;
-    };
-    const finish = (ok, msg) => {
-      finished = true;
-      if (dismissed) { toast(msg, ok ? 'ok' : 'error', 12000); return; }
-      show(msg, 100, '');
-      const foot = $('.modal-foot', box);
-      const b = document.createElement('button');
-      b.type = 'button'; b.className = ok ? 'primary' : ''; b.textContent = 'Close';
-      b.onclick = () => { closeFn(ok); resolve(ok); };
-      foot.appendChild(b);
-      $('#hn-bar', box).parentElement.classList.toggle('bad', !ok);
-    };
-    const tick = async () => {
-      if (finished) return;
-      let st;
-      try {
-        st = (await fetchJSON('GET', '/api/hostnet/status')).status;
-        unreachableSince = null;
-      } catch (e) {
-        unreachableSince = unreachableSince || Date.now();
-        const secs = Math.round((Date.now() - unreachableSince) / 1000);
-        show(`Waiting for the server to answer… (${secs} s)`, undefined,
-          secs > 150 ? 'Still no answer. If the change broke the connection, the old settings have been restored by now – try reloading this page, or open MyVirt at the server\'s previous address.' : undefined);
-        return setTimeout(tick, 2000);
-      }
-      if (!st || st.nonce !== nonce) {
-        if (Date.now() - started > 30000) return finish(false, 'The network helper did not pick up the request. Run update.sh (or install.sh) on the server and try again.');
-        return setTimeout(tick, 1500);
-      }
-      if (st.state === 'working') show(HOSTNET_STEPS.working, 30);
-      else if (st.state === 'waiting_confirm') {
-        show(HOSTNET_STEPS.waiting_confirm, 70);
-        if (!confirmed) {
-          try { await fetchJSON('POST', '/api/hostnet/confirm', { nonce }); confirmed = true; } catch (e) { /* retried next tick */ }
-        }
-      } else if (st.state === 'done') return finish(true, st.message || 'Done.');
-      else if (st.state === 'rolled_back' || st.state === 'failed') return finish(false, st.message || 'The change failed.');
-      setTimeout(tick, 1500);
-    };
-    tick();
-  });
-}
-
-async function createBridgeDialog(info) {
-  const usable = info.nics.filter(n => n.usable);
-  if (!usable.length) { toast('No wired network card is free for a bridge', 'error'); return null; }
-  const taken = new Set([...info.bridges.map(b => b.name), ...info.nics.map(n => n.name)]);
-  let name = 'br0';
-  for (let i = 0; taken.has(name); i++) name = 'br' + i;
-  const nicLabel = n => `${n.name}${n.speed ? ` (${n.speed >= 1000 ? n.speed / 1000 + ' Gbit/s' : n.speed + ' Mbit/s'})` : ''}`
-    + (n.addrs.length ? ` – ${n.addrs.join(', ')}` : ' – no IP address (free for VMs)')
-    + (n.default_route ? ' – carries this server\'s connection' : '') + (n.link ? '' : ' – no cable');
-  const preferred = usable.find(n => n.default_route) || usable[0];
-  const v = await formModal({
-    title: 'Create a bridge', okLabel: 'Next', wide: true,
-    intro: html`A bridge connects VMs directly to your network: they get an address from your router like any other device. Choose the network card that is plugged into that network.`,
-    fields: [
-      { name: 'nic', label: 'Network card', type: 'select', value: preferred.name, full: true, options: usable.map(n => ({ value: n.name, label: nicLabel(n) })) },
-      { name: 'name', label: 'Bridge name', value: name, hint: 'br0, br1 … or vmbr0' },
-    ],
-    onSubmit: x => x,
-  });
-  if (!v) return null;
-  const nic = info.nics.find(n => n.name === v.nic);
-  const moving = nic && nic.addrs.length;
-  const ok = await confirmDialog(`Create ${v.name} on ${v.nic}`, html`<div class="stack">
-    ${moving ? html`<div>The server's address <b class="mono">${nic.addrs.join(', ')}</b> moves from <b>${v.nic}</b> to the new bridge <b>${v.name}</b>. The connection drops for a few seconds.</div>
-      <div class="notice warn small">MyVirt asks your router for the same address, so it normally stays the same. If the router still hands out a different one, this page cannot reach the server any more and <b>the old settings are restored automatically after 2 minutes</b>. Safest: reserve the server's address in your router first (DHCP reservation for MAC <span class="mono">${nic.mac}</span>).</div>`
-      : html`<div><b>${v.nic}</b> has no IP address, so the server's connection is not affected. The bridge is used only by VMs.</div>`}
-    <div class="muted small">The current netplan files are backed up; the bridge can be removed again here, which restores them.</div></div>`,
-  { okLabel: 'Create bridge' });
-  if (!ok) return null;
-  let r;
-  try { r = await POST('/api/hostnet/bridges', { nic: v.nic, name: v.name }); } catch (e) { toast(e.message, 'error', 10000); return null; }
-  return hostnetProgress(r.nonce, `Creating bridge ${v.name}`);
-}
-
-// ---------------------------------------------------------------- WireGuard
-// Client connections of the host (wg-quick@<name>), changed by the same root
-// helper as bridges, with the same confirm-or-rollback safety.
-const HOSTNET_ACTION_LABEL = {
-  create: 'creating bridge', remove: 'removing bridge', 'wg-set': 'saving WireGuard connection',
-  'wg-up': 'connecting WireGuard', 'wg-down': 'disconnecting WireGuard', 'wg-remove': 'removing WireGuard connection',
-  'wg-autostart': 'changing WireGuard autostart',
-};
-const hostnetLabel = st => `${HOSTNET_ACTION_LABEL[st.action] || st.action} ${st.target || st.bridge || ''}`.trim();
-const isWgAction = a => String(a || '').startsWith('wg-');
-
-// For helper actions that never wait for the browser's confirmation.
-async function hostnetWait(nonce, okMsg) {
-  const started = Date.now();
-  while (Date.now() - started < 30000) {
-    await new Promise(r => setTimeout(r, 700));
-    let st;
-    try { st = (await fetchJSON('GET', '/api/hostnet/status')).status; } catch (e) { continue; }
-    if (!st || st.nonce !== nonce) continue;
-    if (st.state === 'done') { toast(okMsg || st.message, 'ok'); return true; }
-    if (st.state === 'failed' || st.state === 'rolled_back') { toast(st.message || 'Failed', 'error', 12000); return false; }
-    if (st.state === 'waiting_confirm') return hostnetProgress(nonce, 'Network change');
-  }
-  toast('The network helper did not answer. Run update.sh (or install.sh) on the server and try again.', 'error', 10000);
-  return false;
-}
-
-function wgNameFromFile(fname) {
-  let n = String(fname || '').replace(/\.conf$/i, '').toLowerCase().replace(/[^a-z0-9_-]/g, '-').replace(/^[^a-z]+/, '');
-  return n.slice(0, 15) || 'wg0';
-}
-
-async function wgDialog(info, existing) {
-  const taken = new Set((info.wg.tunnels || []).map(t => t.name));
-  let name = 'wg0';
-  for (let i = 1; !existing && taken.has(name); i++) name = 'wg' + i;
-  let nameTouched = !!existing;
-  const res = await modal({
-    title: existing ? `Replace configuration of ${existing.name}` : 'Add WireGuard connection', wide: true,
-    body: html`<div class="stack">
-      <div class="muted">${existing ? 'Upload or paste the new configuration. It replaces the current one.' :
-        html`Creates a VPN network for VMs: VMs whose network card uses it go to the internet (or to your office network) through this WireGuard connection – for example a VPN provider, your router's VPN (FRITZ!Box, OPNsense) or wg-easy. <b>This server itself and MyVirt keep using the normal connection.</b>`}</div>
-      <div class="form-grid">
-        <label class="field"><span>Name</span><input name="name" value="${existing ? existing.name : name}" ${raw(existing ? 'readonly' : '')} autocomplete="off" spellcheck="false">
-          <small class="hint">e.g. wg0 or office – the VM network is then called vpn-&lt;name&gt;</small></label>
-        <label class="field"><span>Configuration file (.conf)</span><input type="file" name="file" accept=".conf,text/plain"></label>
-        <label class="field full"><span>… or paste the configuration</span><textarea name="config" class="mono" rows="12" spellcheck="false" autocomplete="off" placeholder="[Interface]&#10;PrivateKey = …&#10;Address = 10.8.0.2/24&#10;DNS = 10.8.0.1&#10;&#10;[Peer]&#10;PublicKey = …&#10;AllowedIPs = 10.8.0.0/24&#10;Endpoint = vpn.example.com:51820&#10;PersistentKeepalive = 25"></textarea></label>
-        <label class="check"><input type="checkbox" name="connect" checked> <span>Connect now</span></label>
-        <label class="check"><input type="checkbox" name="autostart" ${raw(existing && !existing.enabled ? '' : 'checked')}> <span>Connect at every boot</span></label>
-      </div>
-      <div class="muted small">For security, lines that run commands (PreUp, PostUp, PreDown, PostDown) are not accepted. The private key is stored only on the server (<span class="mono">/etc/wireguard</span>, readable by root) and is never shown again.</div>
-    </div>`,
-    onMount: form => {
-      const nameEl = form.elements.namedItem('name');
-      nameEl.addEventListener('input', () => { nameTouched = true; });
-      form.elements.namedItem('file').addEventListener('change', async e => {
-        const f = e.target.files[0];
-        if (!f) return;
-        if (f.size > 16384) { toast('That file is too large for a WireGuard configuration', 'error'); return; }
-        form.elements.namedItem('config').value = await f.text();
-        if (!nameTouched) nameEl.value = wgNameFromFile(f.name);
-      });
-    },
-    buttons: [{ label: 'Cancel' }, {
-      label: 'Next', cls: 'primary', submit: true, action: async form => {
-        const v = {
-          name: form.elements.namedItem('name').value.trim(), config: form.elements.namedItem('config').value,
-          connect: form.elements.namedItem('connect').checked, autostart: form.elements.namedItem('autostart').checked,
-          replace: !!existing,
-        };
-        if (!v.config.trim()) throw new Error('Choose a .conf file or paste the configuration');
-        const check = await POST('/api/hostnet/wireguard/check', { name: v.name, config: v.config, replace: v.replace });
-        return { v, check };
-      },
-    }],
-  });
-  if (!res || res === true) return null;
-  const { v, check } = res;
-  const sm = check.summary;
-  const ok = await confirmDialog(existing ? `Replace ${v.name}` : `Add ${v.name}`, html`<div class="stack">
-    <dl class="kv">
-      <dt>VM network</dt><dd><b class="mono">${check.network}</b> <span class="muted small">– choose it as the network of a VM</span></dd>
-      <dt>VPN address</dt><dd class="mono">${sm.address.join(', ')}</dd>
-      ${sm.dns.length ? html`<dt>DNS</dt><dd class="mono">${sm.dns.join(', ')}</dd>` : ''}
-      ${sm.peers.map((pr, i) => html`<dt>${sm.peers.length > 1 ? `Server ${i + 1}` : 'VPN server'}</dt><dd><span class="mono">${pr.endpoint || 'no endpoint (waits for the other side)'}</span>
-        <div class="muted small">Routes into the tunnel: <span class="mono">${pr.allowed_ips.join(', ')}</span>${pr.keepalive ? ` · keepalive ${pr.keepalive} s` : ''}${pr.preshared_key ? ' · preshared key' : ''}</div></dd>`)}
-      <dt>After saving</dt><dd>${v.connect ? 'connect now' : 'do not connect yet'}${v.autostart ? ', and at every boot' : ''}</dd>
-    </dl>
-    ${check.info.map(w => html`<div class="notice small">${w}</div>`)}
-    ${check.warnings.map(w => html`<div class="notice warn small">${w}</div>`)}
-  </div>`, { okLabel: v.connect ? 'Save and connect' : 'Save' });
-  if (!ok) return null;
-  let r;
-  try { r = await POST('/api/hostnet/wireguard', v); } catch (e) { toast(e.message, 'error', 10000); return null; }
-  return hostnetWait(r.nonce);
-}
-
-function wgPeerState(p, now) {
-  if (!p.latest_handshake) return html`<span class="badge warn">no answer from the VPN server yet</span>`;
-  const age = now - p.latest_handshake;
-  return age < 180 ? html`<span class="badge ok">connected</span> <span class="muted small">handshake ${fmtDur(Math.max(1, Math.round(age)))} ago</span>`
-    : html`<span class="badge warn">no handshake for ${fmtDur(Math.round(age))}</span>`;
-}
-
-function wgCard(info) {
-  const busy = ['working', 'waiting_confirm'].includes(info.status.state);
-  const wg = info.wg || { tunnels: [] };
-  const now = wg.ts || info.now;
-  const dis = raw(busy ? 'disabled' : '');
-  const canAdd = info.available && wg.available !== false;
-  const st = info.status;
-  return html`<div class="card"><div class="card-head"><h3>VPN for VMs (WireGuard)</h3>
-      ${canAdd ? html`<button class="sm primary" data-act="wg-add" ${dis}>${icon('plus')} Add VPN…</button>` : ''}</div>
-    ${!busy && isWgAction(st.action) && st.nonce && ['failed', 'rolled_back'].includes(st.state) && Date.now() / 1000 - st.ts < 3600
-      ? html`<div class="card-body"><div class="notice bad small">Last WireGuard change: ${st.message}</div></div>` : ''}
-    ${wg.tunnels.length ? html`<div class="card-body flush table-wrap"><table class="tbl"><thead><tr><th>Name</th><th>Status</th><th>VM network</th><th>VPN server</th><th>Traffic</th><th>Used by</th><th>At boot</th><th></th></tr></thead><tbody>
-      ${wg.tunnels.map(t => {
-        const sm = t.summary || {};
-        const peer = t.peers[0];
-        const endpoint = (peer && peer.endpoint) || ((sm.peers || [])[0] || {}).endpoint || '';
-        const rx = t.peers.reduce((a, x) => a + x.rx, 0), tx = t.peers.reduce((a, x) => a + x.tx, 0);
-        return html`<tr>
-          <td><b class="mono">${t.name}</b>${t.public_key ? html`<div class="muted small mono" title="Public key of this server – the VPN server needs it">${t.public_key.slice(0, 12)}…</div>` : ''}</td>
-          <td>${t.up ? (peer ? wgPeerState(peer, now) : html`<span class="badge ok">up</span>`) : html`<span class="badge">disconnected</span>`}
-            ${t.managed ? '' : html`<div class="muted small">set up outside MyVirt</div>`}</td>
-          <td class="mono small">${t.network ? html`<b>${t.network}</b><div class="muted">${t.subnet}</div>` : '–'}</td>
-          <td class="mono small">${endpoint || '–'}<div class="muted small">${sm.full_tunnel ? 'all internet traffic' : (sm.routes || []).join(', ')}</div></td>
-          <td class="small">${t.up ? html`↓ ${fmtBytes(rx)} · ↑ ${fmtBytes(tx)}` : '–'}</td>
-          <td class="small">${(t.used_by || []).length ? t.used_by.join(', ') : html`<span class="muted">${t.managed ? 'no VM yet' : '–'}</span>`}</td>
-          <td>${t.managed ? html`<label class="check small"><input type="checkbox" data-act="wg-autostart" data-wg="${t.name}" ${raw(t.enabled ? 'checked' : '')} ${dis}> <span>${t.enabled ? 'yes' : 'no'}</span></label>` : (t.enabled ? 'yes' : 'no')}</td>
-          <td class="actions">${t.managed ? html`
-            ${t.up ? html`<button class="sm" data-act="wg-down" data-wg="${t.name}" ${dis}>Disconnect</button>` : html`<button class="sm" data-act="wg-up" data-wg="${t.name}" ${dis}>Connect</button>`}
-            <button class="sm" data-act="wg-replace" data-wg="${t.name}" ${dis}>Replace config…</button>
-            <button class="sm danger" data-act="wg-remove" data-wg="${t.name}" ${dis}>Remove</button>` : ''}</td></tr>`;
-      })}
-      </tbody></table></div>`
-    : html`<div class="card-body muted">No VPN yet. Add a WireGuard configuration (.conf) to create a VPN network for VMs: VMs attached to it reach the internet only through the VPN, while this server and MyVirt keep using the normal connection.</div>`}
-    ${wg.tunnels.some(t => t.managed) ? html`<div class="card-body muted small">To put a VM behind a VPN, choose its <b>vpn-…</b> network when creating the VM, or change the network card on the VM's Hardware tab. With "all internet traffic", those VMs are offline while the VPN is disconnected – they never use the normal connection.</div>` : ''}
-    ${!info.available ? html`<div class="card-body"><div class="notice warn small">${info.reason}</div></div>`
-      : wg.available === false ? html`<div class="card-body"><div class="notice warn small">WireGuard is not installed on this server. Run update.sh from the current MyVirt version (it installs the package wireguard-tools).</div></div>` : ''}
-  </div>`;
-}
-
-async function wgAction(main, act, name) {
-  const info = main._wg;
-  const t = info && info.wg.tunnels.find(x => x.name === name);
-  if (act === 'wg-add' || act === 'wg-replace') return wgDialog(info, act === 'wg-replace' ? t : null);
-  if (act === 'wg-autostart') {
-    let r;
-    try { r = await POST(`/api/hostnet/wireguard/${encodeURIComponent(name)}/${t.enabled ? 'autostart-off' : 'autostart-on'}`); } catch (e) { toast(e.message, 'error'); return; }
-    return hostnetWait(r.nonce);
-  }
-  const users = (t && t.used_by) || [];
-  if (act === 'wg-down' && !(await confirmDialog(`Disconnect ${name}`, html`<div class="stack"><div>The VPN connection <b>${name}</b> is closed.</div>
-    ${users.length ? html`<div class="notice warn small">VMs on <b>${t.network}</b> (${users.join(', ')}) lose their ${t.summary && t.summary.full_tunnel ? 'internet access' : 'access to the VPN networks'} until you connect again.</div>` : ''}</div>`, { okLabel: 'Disconnect', danger: true }))) return;
-  if (act === 'wg-remove') {
-    if (users.length) { toast(`The network ${t.network} is used by ${users.join(', ')}. Move these VMs to another network first (Hardware → network card).`, 'error', 10000); return; }
-    if (!(await confirmDialog(`Remove ${name}`, html`<div>The WireGuard connection <b>${name}</b> and its VM network <b>${t ? t.network : ''}</b> are removed, and the configuration (including the private key) is deleted from the server.</div>`, { okLabel: 'Remove', danger: true }))) return;
-  }
-  let r;
-  try {
-    r = act === 'wg-remove' ? await DEL(`/api/hostnet/wireguard/${encodeURIComponent(name)}`)
-      : await POST(`/api/hostnet/wireguard/${encodeURIComponent(name)}/${act === 'wg-up' ? 'up' : 'down'}`);
-  } catch (e) { toast(e.message, 'error', 10000); return; }
-  return hostnetWait(r.nonce);
-}
-
-async function viewNetwork(main, alive) {
-  async function load() {
-    const [n, hn] = await Promise.all([GET('/api/networks'), GET('/api/hostnet')]);
-    if (!alive()) return;
-    main._hn = hn;
-    const busy = ['working', 'waiting_confirm'].includes(hn.status.state);
-    setHTML(main, html`
-      <div class="page-head"><h1>Network</h1></div>
-      <div class="stack">
-        <div class="card"><div class="card-head"><h3>Virtual networks (libvirt)</h3></div><div class="card-body flush table-wrap">
-          <table class="tbl"><thead><tr><th>Name</th><th>Mode</th><th>Bridge</th><th>Address</th><th>DHCP range</th><th>Status</th><th></th></tr></thead><tbody>
-          ${n.networks.map(x => html`<tr><td><b>${x.name}</b></td><td>${x.vpn ? html`VPN <span class="muted small">(WireGuard ${x.vpn})</span>` : x.forward}</td><td class="mono">${x.bridge}</td><td class="mono">${x.address}</td><td class="mono small">${x.dhcp}</td>
-            <td>${x.active ? html`<span class="badge ok">active</span>` : html`<span class="badge">inactive</span>`} ${x.autostart ? html`<span class="muted small">autostart</span>` : ''}</td>
-            <td class="actions">${x.active ? html`<button class="sm" data-net="${x.name}" data-a="stop">Stop</button>` : html`<button class="sm" data-net="${x.name}" data-a="start">Start</button>`}
-              <button class="sm" data-net="${x.name}" data-a="${x.autostart ? 'autostart-off' : 'autostart-on'}">${x.autostart ? 'Disable autostart' : 'Enable autostart'}</button></td></tr>`)}
-          </tbody></table></div></div>
-        <div class="card"><div class="card-head"><h3>Host bridges</h3>
-          ${hn.available ? html`<button class="sm primary" data-act="br-create" ${raw(busy ? 'disabled' : '')}>${icon('plus')} Create bridge…</button>` : ''}</div>
-          ${busy ? html`<div class="card-body"><div class="notice warn">A network change (${hostnetLabel(hn.status)}) is in progress. <button class="sm" data-act="br-progress">Show progress</button></div></div>` : ''}
-          ${!busy && !isWgAction(hn.status.action) && hn.status.nonce && ['failed', 'rolled_back'].includes(hn.status.state) && Date.now() / 1000 - hn.status.ts < 3600
-            ? html`<div class="card-body"><div class="notice bad small">Last network change: ${hn.status.message}</div></div>` : ''}
-          ${hn.bridges.length ? html`<div class="card-body flush table-wrap"><table class="tbl"><thead><tr><th>Bridge</th><th>Network card</th><th>Server address</th><th>Used by</th><th></th></tr></thead><tbody>
-            ${hn.bridges.map(b => html`<tr><td class="mono"><b>${b.name}</b></td><td class="mono">${b.ports.join(', ') || '–'}</td>
-              <td class="mono small">${b.addrs.join(', ') || html`<span class="muted">none (VMs only)</span>`}</td>
-              <td>${b.used_by.length ? b.used_by.join(', ') : html`<span class="muted">–</span>`}</td>
-              <td class="actions">${b.managed ? html`<button class="sm danger" data-act="br-remove" data-br="${b.name}" ${raw(busy ? 'disabled' : '')}>Remove</button>` : ''}</td></tr>`)}
-            </tbody></table></div>` : html`<div class="card-body muted">No host bridge yet. VMs use the NAT network "default": they can reach the internet, but other devices on your network cannot reach them.${hn.available ? ' Create a bridge to give VMs their own address on your network.' : ''}</div>`}
-          <div class="card-body">
-          ${hn.available ? '' : html`<div class="notice warn small">${hn.reason}</div>`}
-          <details><summary>Set up a bridge by hand instead</summary>
-            <p class="small">Needed only if the automatic setup refuses (e.g. Wi-Fi, NetworkManager, VLANs). Edit <code>/etc/netplan/50-cloud-init.yaml</code> (name may differ), replacing <code>eno1</code> with your NIC, then run <code>sudo netplan try</code>:</p>
-            <pre class="mono small" style="background:var(--panel-2);padding:12px;border-radius:6px;overflow-x:auto">network:
-  version: 2
-  ethernets:
-    eno1:
-      dhcp4: false
-  bridges:
-    br0:
-      interfaces: [eno1]
-      dhcp4: true
-      parameters:
-        stp: false
-        forward-delay: 0</pre></details>
-        </div></div>
-        <div id="wg-card">${main._wg ? wgCard(main._wg) : html`<div class="card"><div class="card-head"><h3>VPN for VMs (WireGuard)</h3></div><div class="card-body muted">Loading…</div></div>`}</div>
-      </div>`);
-  }
-  async function loadWg() {
-    const info = await GET('/api/hostnet/wireguard');
-    if (!alive()) return;
-    main._wg = info;
-    const el = $('#wg-card', main);
-    // do not redraw under an open checkbox click / while a dialog is open
-    if (el && !document.querySelector('.modal-bg')) setHTML(el, wgCard(info));
-  }
-  main.onclick = async e => {
-    const a = e.target.closest('[data-act]');
-    if (a && a.dataset.act === 'br-create') { await createBridgeDialog(main._hn); await refreshVMs(); return load(); }
-    if (a && a.dataset.act === 'br-progress') { await hostnetProgress(main._hn.status.nonce, `Network change: ${hostnetLabel(main._hn.status)}`); await load(); return loadWg(); }
-    if (a && isWgAction(a.dataset.act)) {
-      if (a.dataset.act === 'wg-autostart') e.preventDefault();
-      await wgAction(main, a.dataset.act, a.dataset.wg);
-      await load();
-      return loadWg();
-    }
-    if (a && a.dataset.act === 'br-remove') {
-      const br = a.dataset.br;
-      const hb = main._hn.bridges.find(x => x.name === br);
-      if (!(await confirmDialog(`Remove bridge ${br}`, html`<div class="stack"><div>The network settings from before the bridge was created are restored${hb && hb.addrs.length ? html` and the server's address moves back to <b class="mono">${(main._hn.last_change || {}).nic || 'the network card'}</b>` : ''}. The connection may drop for a few seconds; if the server is not reachable afterwards, the bridge comes back automatically after 2 minutes.</div></div>`, { okLabel: 'Remove bridge', danger: true }))) return;
-      let r;
-      try { r = await DEL(`/api/hostnet/bridges/${encodeURIComponent(br)}`); } catch (ex) { toast(ex.message, 'error', 10000); return; }
-      await hostnetProgress(r.nonce, `Removing bridge ${br}`);
-      return load();
-    }
-    const b = e.target.closest('[data-net]');
-    if (!b) return;
-    if (b.dataset.a === 'stop' && !(await confirmDialog('Stop network', html`Stop the virtual network <b>${b.dataset.net}</b>?
-      <p>Running VMs connected to it <b>lose their network connection</b>, and starting the network again does not reconnect them – each of those VMs has to be shut down and started again.</p>`, { okLabel: 'Stop network', danger: true }))) return;
-    if (await run(() => POST(`/api/networks/${encodeURIComponent(b.dataset.net)}/${b.dataset.a}`), 'Done')) load();
-  };
-  main._wg = null;
-  await load();
-  loadWg().catch(e => { const el = $('#wg-card', main); if (el && alive()) setHTML(el, html`<div class="notice bad">${e.message}</div>`); });
-  every(10000, loadWg);
-}
-
-// =====================================================================
 // Host devices
 // =====================================================================
 async function viewDevices(main, alive) {
   async function load() {
-    const [usb, pci] = await Promise.all([GET('/api/host/usb'), GET('/api/host/pci')]);
+    const [usb, pci, disks] = await Promise.all([GET('/api/host/usb'), GET('/api/host/pci'), GET('/api/host/disks')]);
     if (!alive()) return;
     setHTML(main, html`
       <div class="page-head"><h1>Host devices</h1><div class="actions"><button data-act="reload">${icon('refresh')} Refresh</button></div></div>
@@ -1789,6 +1365,13 @@ async function viewDevices(main, alive) {
             <td>${d.assigned_to.length ? d.assigned_to.map(n => html`<span class="badge ok">${n}</span> `) : html`<span class="muted">host</span>`}</td>
             <td class="actions"><button class="sm" data-usb="${i}">Pass to VM…</button></td></tr>`)}
           </tbody></table>` : html`<div class="empty">No USB devices detected</div>`}</div></div>
+        <div class="card"><div class="card-head"><h3>Disks and SSDs</h3></div><div class="card-body flush table-wrap">
+          ${disks.length ? html`<table class="tbl"><thead><tr><th>Disk</th><th>Connection</th><th>Size</th><th>Contains</th><th>Used by</th><th></th></tr></thead><tbody>
+          ${disks.map(d => html`<tr><td><b>${d.model || 'Disk'}</b><div class="muted small">${d.name}${d.serial ? ' · S/N ' + d.serial : ''}</div></td><td class="nowrap">${(d.tran || '–').toUpperCase()}${d.ssd ? ' SSD' : ''}</td>
+            <td class="nowrap">${fmtBytes(d.size)}</td><td class="small">${diskContent(d) || html`<span class="muted">empty</span>`}</td>
+            <td class="small">${d.assigned_to.length ? d.assigned_to.map(n => html`<span class="badge ok">${n}</span> `) : ''}${d.blocked.length ? d.blocked.join('; ') : d.assigned_to.length ? '' : html`<span class="muted">nobody</span>`}</td>
+            <td class="actions"><button class="sm" data-disk="${d.id}" ${raw(d.blocked.length ? 'disabled' : '')}>Pass to VM…</button></td></tr>`)}
+          </tbody></table>` : html`<div class="empty">No disks detected</div>`}</div></div>
         <div class="card"><div class="card-head"><h3>PCI devices</h3>${pci.iommu ? html`<span class="badge ok">IOMMU enabled</span>` : html`<span class="badge warn">IOMMU disabled</span>`}</div>
           ${pci.iommu ? '' : html`<div class="card-body"><div class="notice warn small">PCI passthrough requires IOMMU: enable VT-d / AMD-Vi in the BIOS and add <code>intel_iommu=on iommu=pt</code> or <code>amd_iommu=on iommu=pt</code> to <code>GRUB_CMDLINE_LINUX_DEFAULT</code> in <code>/etc/default/grub</code>, then <code>sudo update-grub</code> and reboot.</div></div>`}
           <div class="card-body flush table-wrap"><table class="tbl"><thead><tr><th>Address</th><th>Class</th><th>Device</th><th>IOMMU group</th><th>Driver</th><th>Assigned to</th><th></th></tr></thead><tbody>
@@ -1801,8 +1384,9 @@ async function viewDevices(main, alive) {
     main._pci = pci.devices;
   }
   async function pickVM(title) {
-    if (!S.vms.length) { toast('Create a VM first', 'error'); return null; }
-    const r = await formModal({ title, fields: [{ name: 'vm', label: 'Virtual machine', type: 'select', value: S.vms[0].uuid, full: true, options: S.vms.map(v => ({ value: v.uuid, label: `${v.name} (${STATE_LABEL[v.state]})` })) }], okLabel: 'Next', onSubmit: v => v.vm });
+    const vms = S.vms.filter(v => v.type !== 'ct');
+    if (!vms.length) { toast('Create a VM first', 'error'); return null; }
+    const r = await formModal({ title, fields: [{ name: 'vm', label: 'Virtual machine', type: 'select', value: vms[0].uuid, full: true, options: vms.map(v => ({ value: v.uuid, label: `${v.name} (${STATE_LABEL[v.state]})` })) }], okLabel: 'Next', onSubmit: v => v.vm });
     return r ? S.vms.find(v => v.uuid === r) : null;
   }
   main.onclick = async e => {
@@ -1815,6 +1399,12 @@ async function viewDevices(main, alive) {
       const body = { vendor: d.vendor, product: d.product };
       if (d.duplicate) { body.bus = d.bus; body.device = d.device; }
       if (await run(() => POST(`/api/vms/${vm.uuid}/usb`, body), `${d.name} attached to ${vm.name}`)) load();
+      return;
+    }
+    const k = e.target.closest('[data-disk]');
+    if (k) {
+      const vm = await pickVM('Pass the disk to…');
+      if (vm && await physicalDiskDialog(vm, k.dataset.disk)) load();
       return;
     }
     const p = e.target.closest('[data-pci]');
@@ -1863,7 +1453,7 @@ async function viewSettings(main) {
         </form></div></div>
       <div class="card"><div class="card-head"><h3>About</h3></div><div class="card-body stack">
         <div>Logged in as <b>${S.user}</b>.</div>
-        <div class="small muted">MyVirt manages KVM/QEMU virtual machines through libvirt. Service: <code>systemctl status myvirt</code>, logs: <code>journalctl -u myvirt -f</code>.
+        <div class="small muted">MyVirt manages KVM/QEMU virtual machines through libvirt and LXC containers through Incus. Service: <code>systemctl status myvirt</code>, logs: <code>journalctl -u myvirt -f</code>.
         Users can be managed on the server with <code>sudo myvirt-admin</code>.</div>
       </div></div>
     </div>`);
@@ -1875,5 +1465,3 @@ async function viewSettings(main) {
     if (r) showLogin();
   };
 }
-
-boot();

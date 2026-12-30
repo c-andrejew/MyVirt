@@ -128,7 +128,7 @@ def host_bridges() -> list[dict]:
     managed = (_state().get("last_change") or {}).get("bridge")
     out = []
     for n in sorted(os.listdir(SYS_NET)):
-        if not os.path.isdir(os.path.join(SYS_NET, n, "bridge")) or n.startswith("virbr"):
+        if not os.path.isdir(os.path.join(SYS_NET, n, "bridge")) or n.startswith(("virbr", "mvn")):
             continue
         ports = sorted(os.listdir(os.path.join(SYS_NET, n, "brif"))) if \
             os.path.isdir(os.path.join(SYS_NET, n, "brif")) else []

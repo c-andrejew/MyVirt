@@ -19,6 +19,12 @@ NOVNC_DIR=$PREFIX/novnc
 NOVNC_VERSION=1.5.0
 # sha256 of https://github.com/novnc/noVNC/archive/refs/tags/v1.5.0.tar.gz
 NOVNC_SHA256=6a73e41f98388a5348b7902f54b02d177cb73b7e5eb0a7a0dcf688cc2c79b42a
+XTERM_DIR=$PREFIX/xterm
+XTERM_VERSION=6.0.0
+XTERM_FIT_VERSION=0.11.0
+# sha256 of the packages on registry.npmjs.org (same content as the registry's sha512 "integrity")
+XTERM_SHA256=908e66e04af6c8dc6b00dd3b54de088e2e81e5ed866284fd6c2fb3c2d1c7a3f6
+XTERM_FIT_SHA256=26003b4517a132b64e4ff228fd88a5fda3fff5e606c76093f6dcff772e9ecec0
 SERVICE_USER=myvirt
 CONF_DIR=/etc/myvirt
 ENV_FILE=$CONF_DIR/myvirt.env
@@ -122,7 +128,7 @@ free_gib() { df -Pk "$(existing_parent "$1")" 2>/dev/null | awk 'NR==2 {printf "
 random_password() { head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | cut -c1-16; }
 env_value() { [[ -f $ENV_FILE ]] && grep -E "^$1=" "$ENV_FILE" | tail -n1 | cut -d= -f2- || true; }
 # IPv4 addresses reachable from the LAN (not libvirt's internal VM networks, containers, taps)
-lan_ipv4s() { ip -4 -o addr show scope global 2>/dev/null | awk '$2 !~ /^(virbr|docker|lxcbr|vnet|veth|tap)/ { split($4, a, "/"); print a[1] }'; }
+lan_ipv4s() { ip -4 -o addr show scope global 2>/dev/null | awk '$2 !~ /^(virbr|mvn|mvlink|docker|lxcbr|incusbr|vnet|veth|tap)/ { split($4, a, "/"); print a[1] }'; }
 first_ipv4() { local ip; ip=$(lan_ipv4s | head -n1); echo "${ip:-<server-ip>}"; }
 
 # ask_valid VAR "Question" "default" problem_fn [extra args for problem_fn]
@@ -138,6 +144,16 @@ ask_valid() {
 }
 
 # ======================================================================= phases
+existing_users() {   # also after an uninstall that kept the data
+  python3 - "$DATA_DIR/myvirt.db" 2>/dev/null <<'EOF' || true
+import os, sqlite3, sys
+# "immutable" creates no files next to a database that is not in use
+mode = "mode=ro" if os.path.exists(sys.argv[1] + "-wal") else "immutable=1"
+for (name,) in sqlite3.connect(f"file:{sys.argv[1]}?{mode}", uri=True).execute("SELECT username FROM users ORDER BY username"):
+    print(name)
+EOF
+}
+
 preflight() {
   title "1. System check"
   # shellcheck disable=SC1091
@@ -157,7 +173,8 @@ preflight() {
   fi
   HAVE_ENV=0; HAVE_USERS=0
   [[ -f $ENV_FILE ]] && HAVE_ENV=1
-  if [[ -x $ADMIN_CLI ]] && "$ADMIN_CLI" has-users >/dev/null 2>&1; then HAVE_USERS=1; fi
+  USERS=$(existing_users)
+  [[ -n $USERS ]] && HAVE_USERS=1
   CURRENT_PORT=$(env_value MYVIRT_PORT)
   if (( HAVE_ENV )); then ok "Existing MyVirt installation found – it will be upgraded (VMs, users and settings are kept)"; fi
 }
@@ -187,7 +204,7 @@ configure() {
     echo
     echo "  ${B}Login${RST}"
     if (( HAVE_USERS )); then
-      echo "  Users already exist: $("$ADMIN_CLI" list-users | paste -sd, - | sed 's/,/, /g')"
+      echo "  Users already exist: ${USERS//$'\n'/, }"
       if ask_yn "Set a new password for a login?" N; then SET_PW=1; fi
     else
       echo "  This account logs in to the web interface."
@@ -240,7 +257,7 @@ summary() {
   printf '  %-15s %s\n' "VM disks" "$IMAGE_DIR"
   printf '  %-15s %s\n' "ISO images" "$ISO_DIR"
   (( OPEN_UFW )) && printf '  %-15s %s\n' "Firewall" "open $PORT/tcp in ufw"
-  printf '  %-15s %s\n' "Installs" "QEMU/KVM, libvirt, OVMF (UEFI), swtpm (TPM), Python, noVNC $NOVNC_VERSION"
+  printf '  %-15s %s\n' "Installs" "QEMU/KVM, libvirt, OVMF (UEFI), swtpm (TPM), Incus (LXC), Python, noVNC $NOVNC_VERSION, xterm.js $XTERM_VERSION"
   printf '  %-15s %s\n' "Autostart" "systemd service 'myvirt' (starts at every boot)"
   printf '  %-15s %s\n' "Log file" "$LOG"
   echo
@@ -251,7 +268,7 @@ summary() {
 
 # ======================================================================= install steps
 STEP=0
-TOTAL=8
+TOTAL=10
 run_step() {
   local label=$1 rc
   shift
@@ -278,10 +295,33 @@ step_packages() {
     qemu-system-x86 qemu-utils ipxe-qemu libvirt-daemon-system libvirt-clients \
     ovmf swtpm swtpm-tools dnsmasq-base \
     python3 python3-venv python3-pip python3-libvirt python3-yaml netplan.io iproute2 wireguard-tools \
-    openssl ca-certificates curl tar usbutils pciutils
+    openssl ca-certificates curl tar usbutils pciutils \
+    nftables cifs-utils btrfs-progs
+  # LXC containers (Ubuntu 24.04 and newer). Without the package MyVirt manages only VMs.
+  if apt-cache show incus >/dev/null 2>&1; then
+    apt-get install -y --no-install-recommends incus
+  else
+    echo "Ubuntu $(. /etc/os-release; echo "$VERSION_ID") has no 'incus' package - LXC containers are not available"
+  fi
+}
+
+# Containers live in one thin btrfs image: disk limits per container and instant snapshots.
+step_containers() {
+  command -v incus >/dev/null || { echo "incus is not installed - skipped"; return 0; }
+  systemctl enable --now incus.socket
+  systemctl enable incus-startup.service 2>/dev/null || true
+  local i
+  for i in $(seq 1 30); do incus admin waitready --timeout=5 >/dev/null 2>&1 && break; sleep 1; done
+  usermod -aG incus-admin "$SERVICE_USER"
+  if incus storage show myvirt >/dev/null 2>&1; then echo "container storage exists"; return 0; fi
+  # thin: takes space only as containers grow
+  local size; size=$(( $(free_gib /var/lib/incus) * 6 / 10 ))
+  (( size < 20 )) && size=20
+  incus storage create myvirt btrfs size="${size}GiB" || incus storage create myvirt dir
 }
 
 step_libvirt() {
+  ensure_service_user
   systemctl enable --now libvirtd.service || systemctl enable --now libvirtd
   local i
   for i in $(seq 1 20); do virsh -c qemu:///system version >/dev/null 2>&1 && break; sleep 1; done
@@ -314,7 +354,7 @@ step_app() {
   cp -r "$SRC_DIR/myvirt" "$SRC_DIR/web" "$SRC_DIR/helpers" "$APP_DIR/"
   # the network helper runs as root: it must only be writable by root
   chown -R root:root "$APP_DIR"
-  chmod 755 "$APP_DIR/helpers/myvirt-netcfg.py"
+  chmod 755 "$APP_DIR/helpers/myvirt-netcfg.py" "$APP_DIR/helpers/myvirt-agent.py"
   cp "$SRC_DIR/requirements.txt" "$APP_DIR/"
   cp "$SRC_DIR/README.md" "$SRC_DIR/THIRD_PARTY_LICENSES.md" "$APP_DIR/" 2>/dev/null || true
   find "$APP_DIR" -name '__pycache__' -prune -exec rm -rf {} +
@@ -356,6 +396,31 @@ step_novnc() {
     rm -rf "$NOVNC_DIR"; install -d -m 755 "$NOVNC_DIR"
     cp -rL /usr/share/novnc/. "$NOVNC_DIR/"
     echo "apt" > "$NOVNC_DIR/.version"
+  fi
+  rm -rf "$tmp"
+}
+
+# Terminal for containers in the browser. Everything else works without it, so a failed
+# download does not stop the installation.
+step_xterm() {
+  local want="$XTERM_VERSION+$XTERM_FIT_VERSION" tmp
+  if [[ -f "$XTERM_DIR/xterm.js" && "$(cat "$XTERM_DIR/.version" 2>/dev/null)" == "$want" ]]; then
+    echo "xterm.js $XTERM_VERSION already installed"; return 0
+  fi
+  tmp=$(mktemp -d)
+  if curl -fsSL "https://registry.npmjs.org/@xterm/xterm/-/xterm-$XTERM_VERSION.tgz" -o "$tmp/xterm.tgz" \
+      && curl -fsSL "https://registry.npmjs.org/@xterm/addon-fit/-/addon-fit-$XTERM_FIT_VERSION.tgz" -o "$tmp/fit.tgz" \
+      && printf '%s  %s\n' "$XTERM_SHA256" "$tmp/xterm.tgz" "$XTERM_FIT_SHA256" "$tmp/fit.tgz" | sha256sum -c --status -; then
+    install -d "$tmp/x" "$tmp/f"
+    tar -xzf "$tmp/xterm.tgz" -C "$tmp/x" --no-same-owner
+    tar -xzf "$tmp/fit.tgz" -C "$tmp/f" --no-same-owner
+    rm -rf "$XTERM_DIR"; install -d -m 755 "$XTERM_DIR"
+    install -m 644 "$tmp/x/package/lib/xterm.js" "$tmp/x/package/css/xterm.css" "$tmp/x/package/LICENSE" "$tmp/f/package/lib/addon-fit.js" "$XTERM_DIR/"
+    echo "$want" > "$XTERM_DIR/.version"
+  else
+    echo "WARNING: xterm.js could not be downloaded or did not match its checksum. The terminal of containers"
+    echo "         is missing until the installer or update.sh runs again with an internet connection."
+    : > /run/myvirt-no-xterm   # steps run in a subshell: this is how install_all() learns about it
   fi
   rm -rf "$tmp"
 }
@@ -460,8 +525,14 @@ step_service() {
   install -m 644 "$SRC_DIR/packaging/myvirt-netcfg.service" /etc/systemd/system/myvirt-netcfg.service
   install -m 644 "$SRC_DIR/packaging/myvirt-netcfg.path" /etc/systemd/system/myvirt-netcfg.path
   install -m 644 "$SRC_DIR/packaging/myvirt-vpnroutes.service" /etc/systemd/system/myvirt-vpnroutes.service
+  install -m 644 "$SRC_DIR/packaging/myvirt-agent.socket" /etc/systemd/system/myvirt-agent.socket
+  install -m 644 "$SRC_DIR/packaging/myvirt-agent@.service" /etc/systemd/system/myvirt-agent@.service
+  install -m 644 "$SRC_DIR/packaging/myvirt-firewall.service" /etc/systemd/system/myvirt-firewall.service
   systemctl daemon-reload
-  systemctl enable myvirt.service myvirt-netcfg.service myvirt-vpnroutes.service
+  systemctl enable myvirt.service myvirt-netcfg.service myvirt-vpnroutes.service myvirt-firewall.service
+  systemctl restart myvirt-firewall.service || true
+  systemctl enable myvirt-agent.socket
+  systemctl restart myvirt-agent.socket
   # normally runs at boot (before libvirt); run it now too, so its state is visible and current
   systemctl restart myvirt-vpnroutes.service || true
   systemctl enable --now myvirt-netcfg.path
@@ -487,9 +558,12 @@ install_all() {
   printf '%s  Details are written to %s%s\n\n' "$DIM" "$LOG" "$RST"
   run_step "Installing system packages (takes a few minutes)" step_packages
   run_step "Configuring libvirt"                              step_libvirt
+  run_step "Setting up LXC containers"                        step_containers
   run_step "Copying MyVirt to $PREFIX"                        step_app
   run_step "Setting up Python environment"                    step_python
   run_step "Installing browser console (noVNC)"               step_novnc
+  run_step "Installing container terminal (xterm.js)"         step_xterm
+  if [[ -e /run/myvirt-no-xterm ]]; then rm -f /run/myvirt-no-xterm; note "The terminal for containers could not be downloaded. Run update.sh again later to add it."; fi
   run_step "Writing configuration and TLS certificate"        step_config
   run_step "Setting up the login"                             step_login
   run_step "Starting the MyVirt service"                      step_service
@@ -528,7 +602,7 @@ finish() {
   fi
   echo
   echo "  MyVirt starts automatically after every reboot."
-  echo "  Next: upload an ISO under 'ISO images', then click 'Create VM'."
+  echo "  Next: upload an ISO under 'ISO images', then click 'Create'."
   echo
 }
 
@@ -537,7 +611,7 @@ main() {
   for arg in "$@"; do
     case $arg in
       -y|--yes) ASSUME_YES=1 ;;
-      -h|--help) sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+      -h|--help) sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
       *) die "Unknown option: $arg (use --help)" ;;
     esac
   done
