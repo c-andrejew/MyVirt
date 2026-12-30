@@ -46,32 +46,47 @@ async def _pump_socket_to_ws(reader, ws) -> None:
         await ws.send(data)
 
 
-async def _send(node: dict, body: TransferBody, g: dict, desc: dict, task: tasks.Task) -> dict:
+async def _answer(ctl, node: dict, task: tasks.Task) -> dict:
     from websockets.exceptions import ConnectionClosed
+    try:
+        while True:
+            m = json.loads(await ctl.recv())
+            if m.get("error"):
+                raise RuntimeError(f"{node['name']}: {m['error']}")
+            if m.get("message") and "result" not in m and "ready" not in m:
+                task.update(None, m["message"])
+                continue
+            return m
+    except ConnectionClosed:
+        raise RuntimeError(f"The connection to {node['name']} was lost") from None
+
+
+def _control(node: dict):
+    return nodes.ws_connect(node, "/api/nodes/peer/receive", ping_interval=5, ping_timeout=15, close_timeout=5)
+
+
+def _request(body: TransferBody, g: dict, desc: dict, **more) -> str:
+    vm = {k: v for k, v in desc.items() if k != "autostart"}
+    return json.dumps({"kind": g["type"], "vm": vm, "uuid": g["id"], "name": body.name or g["name"], "pool": body.pool,
+                       "network": body.network, "move": body.move, "start": body.start, "autostart": desc["autostart"],
+                       "firewall": db.get(f"fw:{g['id']}"), **more})
+
+
+async def _check(node: dict, body: TransferBody, g: dict, desc: dict, task: tasks.Task) -> None:
+    """Would the other server take this machine? Asked before a running one is shut down."""
+    async with _control(node) as ctl:
+        await ctl.send(_request(body, g, desc, check=True))
+        await _answer(ctl, node, task)
+
+
+async def _send(node: dict, body: TransferBody, g: dict, desc: dict, task: tasks.Task) -> dict:
     SOCKETS.mkdir(mode=0o700, exist_ok=True)
     xid, listeners, paths = secrets.token_hex(8), [], {}
     loop = asyncio.get_running_loop()
-    lost = f"The connection to {node['name']} was lost"
-
-    async def answer(ctl) -> dict:
-        try:
-            while True:
-                m = json.loads(await ctl.recv())
-                if m.get("error"):
-                    raise RuntimeError(f"{node['name']}: {m['error']}")
-                if m.get("message") and "result" not in m and "ready" not in m:
-                    task.update(None, m["message"])
-                    continue
-                return m
-        except ConnectionClosed:
-            raise RuntimeError(lost) from None
-
     conns = []  # data connections; a dead one is dropped, never waited for
-    async with nodes.ws_connect(node, "/api/nodes/peer/receive", ping_interval=5, ping_timeout=15, close_timeout=5) as ctl:
-        await ctl.send(json.dumps({"kind": g["type"], "vm": desc, "uuid": g["id"], "name": body.name or g["name"], "pool": body.pool,
-                                   "network": body.network, "move": body.move, "start": body.start,
-                                   "autostart": desc.pop("autostart"), "firewall": db.get(f"fw:{g['id']}")}))
-        ready = await answer(ctl)
+    async with _control(node) as ctl:
+        await ctl.send(_request(body, g, desc))
+        ready = await _answer(ctl, node, task)
 
         def bridge(dev):
             async def on_connect(reader, writer):
@@ -111,7 +126,7 @@ async def _send(node: dict, body: TransferBody, g: dict, desc: dict, task: tasks
             sending = loop.run_in_executor(None, lambda: agent.call(
                 args.pop("op"), uuid=g["id"], on_progress=lambda p, m: task.update((p or 0) * 0.95, m),
                 cancelled=lambda: task.cancelled or stop.is_set(), **args))
-            result = asyncio.create_task(answer(ctl))  # an error over there must stop the sending here
+            result = asyncio.create_task(_answer(ctl, node, task))  # an error over there must stop the sending here
             await asyncio.wait([sending, result], return_when=asyncio.FIRST_COMPLETED)
             if result.done() and not sending.done() and result.exception():
                 stop.set()
@@ -171,6 +186,11 @@ def transfer(body: TransferBody):
         raise
     verb = "Move" if body.move else "Copy"
 
+    def describe() -> dict:
+        if g["type"] == "ct":
+            return {"autostart": containers._find(g["id"])["config"].get("boot.autostart") == "true"}
+        return {**agent.call("transfer.describe", uuid=g["id"]), "autostart": bool(lv.domain(g["id"]).autostart())}
+
     def work(task: tasks.Task) -> str:
         was_running = g["running"]
         lock = lv.vm_lock(g["id"])
@@ -178,12 +198,14 @@ def transfer(body: TransferBody):
             raise RuntimeError("Another change to this machine is still in progress – try again")
         try:
             if body.move and was_running:
+                task.update(0, f"Asking {node['name']}")
+                try:
+                    asyncio.run(_check(node, body, g, describe(), task))
+                except (OSError, asyncio.TimeoutError) as e:
+                    raise RuntimeError(nodes._explain(e, node)) from None
                 _shut_down(g, task)
             task.update(0, "Preparing")
-            if g["type"] == "ct":
-                desc = {"autostart": containers._find(g["id"])["config"].get("boot.autostart") == "true"}
-            else:
-                desc = {**agent.call("transfer.describe", uuid=g["id"]), "autostart": bool(lv.domain(g["id"]).autostart())}
+            desc = describe()
             left = desc.pop("skipped", [])
             try:
                 res = asyncio.run(_send(node, body, g, desc, task))
@@ -250,11 +272,16 @@ async def receive(ws: WebSocket):
         if req["kind"] == "vm":
             folder = await run_in_threadpool(lambda: storage.pool_path(storage.pool(req["pool"])))
             call = {"op": "transfer.receive", "vm": req["vm"], "name": req["name"], "folder": folder,
-                    "network": req["network"], "move": bool(req["move"])}
+                    "network": req["network"], "move": bool(req["move"]), "check": bool(req.get("check"))}
         else:
             if not containers.available():
                 raise HTTPException(400, containers.NOT_AVAILABLE)
+            if req.get("check") and any(c["name"] == req["name"] for c in await run_in_threadpool(containers.summaries)):
+                raise HTTPException(400, f"A container named '{req['name']}' already exists")
             call = {"op": "transfer.ct_receive", "uuid": req["uuid"], "name": req["name"], "network": req["network"], "move": bool(req["move"])}
+            if req.get("check"):
+                await ws.send_text(json.dumps({"ready": "", "devs": []}))
+                return
         try:
             reader, writer = await asyncio.open_unix_connection(agent.SOCKET, limit=16 * 1024 * 1024)
         except OSError:
@@ -264,6 +291,9 @@ async def receive(ws: WebSocket):
         first = await _agent_line(reader)
         if "error" in first:
             raise HTTPException(400, first["error"])
+        if req.get("check"):
+            await ws.send_text(json.dumps({"ready": "", "devs": []}))
+            return
         _streams[xid] = {"peer": peer, "sockets": first["sockets"]}
         await ws.send_text(json.dumps({"ready": xid, "devs": list(first["sockets"])}))
 

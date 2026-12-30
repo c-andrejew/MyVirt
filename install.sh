@@ -257,7 +257,9 @@ summary() {
   printf '  %-15s %s\n' "VM disks" "$IMAGE_DIR"
   printf '  %-15s %s\n' "ISO images" "$ISO_DIR"
   (( OPEN_UFW )) && printf '  %-15s %s\n' "Firewall" "open $PORT/tcp in ufw"
-  printf '  %-15s %s\n' "Installs" "QEMU/KVM, libvirt, OVMF (UEFI), swtpm (TPM), Incus (LXC), Python, noVNC $NOVNC_VERSION, xterm.js $XTERM_VERSION"
+  local lxc=" Incus (LXC),"
+  [[ ${VERSION_ID:-} == 22.* ]] && lxc=   # needs Ubuntu 24.04 or newer
+  printf '  %-15s %s\n' "Installs" "QEMU/KVM, libvirt, OVMF (UEFI), swtpm (TPM),$lxc Python, noVNC $NOVNC_VERSION, xterm.js $XTERM_VERSION"
   printf '  %-15s %s\n' "Autostart" "systemd service 'myvirt' (starts at every boot)"
   printf '  %-15s %s\n' "Log file" "$LOG"
   echo
@@ -288,6 +290,10 @@ run_step() {
   fi
 }
 
+# "apt-cache show" also succeeds for packages that only exist by name (Ubuntu 22.04)
+# (no "| grep -q": with pipefail that fails when grep stops reading early)
+has_incus() { [[ $(LC_ALL=C apt-cache policy incus 2>/dev/null) == *"Candidate: "[0-9]* ]]; }
+
 step_packages() {
   export DEBIAN_FRONTEND=noninteractive
   apt-get update
@@ -298,7 +304,7 @@ step_packages() {
     openssl ca-certificates curl tar usbutils pciutils \
     nftables cifs-utils btrfs-progs
   # LXC containers (Ubuntu 24.04 and newer). Without the package MyVirt manages only VMs.
-  if apt-cache show incus >/dev/null 2>&1; then
+  if has_incus; then
     apt-get install -y --no-install-recommends incus
   else
     echo "Ubuntu $(. /etc/os-release; echo "$VERSION_ID") has no 'incus' package - LXC containers are not available"
@@ -328,6 +334,8 @@ step_libvirt() {
   if ! virsh net-info default >/dev/null 2>&1 && [[ -f /usr/share/libvirt/networks/default.xml ]]; then
     virsh net-define /usr/share/libvirt/networks/default.xml
   fi
+  # MyVirt 2.0.0 could create this folder too strict; then no VM with a TPM (Windows 11) starts
+  if [[ $(stat -c %a /var/lib/libvirt/swtpm 2>/dev/null) == 700 ]]; then chmod 711 /var/lib/libvirt/swtpm; fi
   virsh net-autostart default || true
   virsh net-start default || true
   # Shut guests down cleanly with the host; on boot only VMs with
@@ -558,7 +566,9 @@ install_all() {
   printf '%s  Details are written to %s%s\n\n' "$DIM" "$LOG" "$RST"
   run_step "Installing system packages (takes a few minutes)" step_packages
   run_step "Configuring libvirt"                              step_libvirt
-  run_step "Setting up LXC containers"                        step_containers
+  local lxc="Setting up LXC containers"
+  [[ ${VERSION_ID:-} == 22.* ]] && lxc="LXC containers: skipped, they need Ubuntu 24.04 or newer"
+  run_step "$lxc"                                             step_containers
   run_step "Copying MyVirt to $PREFIX"                        step_app
   run_step "Setting up Python environment"                    step_python
   run_step "Installing browser console (noVNC)"               step_novnc
@@ -616,7 +626,10 @@ main() {
     esac
   done
   [[ $EUID -eq 0 ]] || die "Please run as root: sudo bash install.sh"
-  [[ -f "$SRC_DIR/myvirt/main.py" ]] || die "Run this script from the MyVirt source directory"
+  local f
+  for f in requirements.txt myvirt/main.py helpers/myvirt-agent.py packaging/myvirt.service web/index.html; do
+    [[ -f "$SRC_DIR/$f" ]] || die "The copy of MyVirt in $SRC_DIR is not complete ($f is missing). Copy the whole folder again, including its subfolders."
+  done
   INTERACTIVE=1
   if (( ASSUME_YES )) || [[ ! -t 0 ]]; then INTERACTIVE=0; fi
   # restore terminal echo if the user aborts (Ctrl+C) during a hidden password prompt

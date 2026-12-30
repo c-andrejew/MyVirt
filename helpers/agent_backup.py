@@ -29,6 +29,7 @@ import socket
 import stat
 import subprocess
 import tarfile
+import tempfile
 import time
 import uuid as uuidlib
 import xml.etree.ElementTree as ET
@@ -198,7 +199,8 @@ def _mount(t: dict, mnt: str) -> None:
         if t["domain"]:
             lines.append(f"domain={t['domain']}")
         write_file(cred, "\n".join(lines) + "\n")
-        opts += f",credentials={cred},uid=0,gid=0,file_mode=0600,dir_mode=0700,soft"
+        # nobrl: the locks of qemu-img stay local; on the NAS they would block its own writing
+        opts += f",credentials={cred},uid=0,gid=0,file_mode=0600,dir_mode=0700,soft,nobrl"
         opts += ",seal" if t["encrypt"] else ""
         opts += "" if t["username"] else ",sec=none"
         try:
@@ -750,6 +752,9 @@ class Plan:
                     del src.attrib[k]
                 i.set("type", "bridge" if kind == "bridge" else "network")
                 src.set("bridge" if kind == "bridge" else "network", target)
+        if lv().getLibVersion() < 9001000:  # newer versions add this watchdog to every VM by themselves
+            for w in dev.findall("./watchdog[@model='itco']"):
+                dev.remove(w)
         typ = r.find("./os/type")
         if typ is not None and typ.get("machine"):
             caps = lv().getCapabilities()
@@ -818,9 +823,12 @@ class Plan:
     def _tpm(self, data: bytes) -> None:
         d = f"{TPM_DIR}/{self.uuid}"
         shutil.rmtree(d, ignore_errors=True)
-        os.makedirs(d, mode=0o711)
+        os.makedirs(d)
+        for p in (TPM_DIR, d):  # the TPM emulator runs as its own user and must get through (the agent's umask is 077)
+            os.chmod(p, 0o711)
         with tarfile.open(fileobj=io.BytesIO(data)) as t:
             t.extractall(d, filter="data")  # refuses paths outside, links and devices
+        os.chmod(d, 0o711)  # the archive contains the folder itself, too
         user = next((u for u in ("swtpm", "tss") if _user(u)), "root")
         pw = pwd.getpwnam(user)
         for base, _dirs, files in os.walk(d):
@@ -836,6 +844,34 @@ class Plan:
             with contextlib.suppress(OSError):
                 os.unlink(p)
         self.created = []
+
+
+def _tpm_readable(data: bytes) -> bool:
+    """Can the TPM emulator of this server read this state? Older versions cannot read that of newer ones."""
+    d = tempfile.mkdtemp(prefix="check-", dir=TPM_DIR if os.path.isdir(TPM_DIR) else None)
+    p = None
+    try:
+        with tarfile.open(fileobj=io.BytesIO(data)) as t:
+            t.extractall(d, filter="data")
+        if not os.path.isdir(f"{d}/tpm2"):
+            return True
+        ctl = f"{d}/ctl"
+        p = subprocess.Popen(["swtpm", "socket", "--tpm2", "--tpmstate", f"dir={d}/tpm2", "--ctrl", f"type=unixio,path={ctl}"],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(100):
+            if os.path.exists(ctl) or p.poll() is not None:
+                break
+            time.sleep(0.05)
+        r = subprocess.run(["swtpm_ioctl", "--unix", ctl, "-i"], capture_output=True, text=True, timeout=20)
+        return r.returncode == 0 or "TPM result" not in r.stdout + r.stderr  # anything else says nothing about the data
+    except (OSError, tarfile.TarError, subprocess.TimeoutExpired) as e:
+        log(f"checking the TPM state: {e}")
+        return True
+    finally:
+        if p:
+            p.kill()
+            p.wait()
+        shutil.rmtree(d, ignore_errors=True)
 
 
 def _user(name: str) -> bool:
@@ -1067,9 +1103,16 @@ def op_receive(req: dict, ch) -> dict:
     plan = Plan(str(d.get("xml") or ""), name=req.get("name") or None, replace=False,
                 folder=str(req.get("folder") or ""), network=req.get("network"), disks=disks,
                 new_identity=not req.get("move"))
+    b64 = lambda k: base64.b64decode(d[k]) if d.get(k) else None  # noqa: E731
     procs, socks = [], {}
     svc = pwd.getpwnam("myvirt")
     try:
+        if d.get("tpm") and not _tpm_readable(b64("tpm")):
+            raise AgentError("The TPM of this VM (Windows 11 needs it) was used with a newer Ubuntu and cannot be read "
+                             "by this server. Upgrade Ubuntu on this server first.")
+        if req.get("check"):  # only asked whether it would work
+            plan.cancel()
+            return {"checked": True}
         for p in plan.disks:
             s = f"{XFER_DIR}/xfer-{uuidlib.uuid4().hex[:12]}.sock"
             procs.append(subprocess.Popen(
@@ -1100,7 +1143,6 @@ def op_receive(req: dict, ch) -> dict:
         for p in procs:
             if p.wait(timeout=600) not in (0, -signal.SIGTERM):
                 raise AgentError("The copied disk could not be completed")
-        b64 = lambda k: base64.b64decode(d[k]) if d.get(k) else None  # noqa: E731
         return {"uuid": plan.finish(b64("nvram"), b64("tpm")), "name": plan.name}
     except BaseException:
         for p in procs:

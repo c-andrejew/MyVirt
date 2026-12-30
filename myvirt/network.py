@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import socket
+import subprocess
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -184,22 +185,33 @@ def _take_back() -> None:
             agent.call("net.restart", network=name)
 
 
+def _routes_lost() -> bool:
+    """"netplan apply" removes the routes to the networks of linked servers."""
+    from . import nodes
+    want = nodes.remote_networks()
+    if not want:
+        return False
+    have = subprocess.run(["ip", "-4", "route"], capture_output=True, text=True, timeout=10).stdout.split()
+    return any(r["subnet"] not in have for r in want)
+
+
 def start() -> None:
     """Load the rules at service start and put them back if something removes them."""
     def loop():
-        first = True
+        first, n = True, 0
         while True:
+            n += 1
             try:
                 if first:
                     push()
                     _take_back()
                     first = False
-                elif managed() or db.scan("fw:"):
+                elif n % 5 == 0 and (managed() or db.scan("fw:")) or _routes_lost():
                     if agent.call("net.ensure").get("restored"):
                         db.log_event("firewall_restored", detail="another program had removed MyVirt's rules")
             except Exception as e:  # noqa: BLE001 – try again later
                 log.warning("firewall check failed: %s", getattr(e, "detail", e))
-            time.sleep(20 if first else 300)
+            time.sleep(20 if first else 60)
     threading.Thread(target=loop, name="firewall", daemon=True).start()
 
 

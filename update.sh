@@ -45,6 +45,35 @@ ask_yes() {
   [[ -z $a || ${a,,} == y || ${a,,} == yes || ${a,,} == j || ${a,,} == ja ]]
 }
 
+missing_in() {   # what a complete MyVirt folder has, whatever it is called
+  local f
+  for f in install.sh update.sh requirements.txt myvirt/main.py helpers/myvirt-agent.py packaging/myvirt.service web/index.html; do
+    [[ -f "$1/$f" ]] || printf '    %s\n' "$f"
+  done
+}
+
+find_source() {
+  local missing d ip found=()
+  missing=$(missing_in "$SRC_DIR")
+  [[ -z $missing ]] && return 0
+  # "scp -r" into a folder that already exists puts everything one level deeper
+  for d in "$SRC_DIR"/*/; do
+    [[ -d $d && -z $(missing_in "${d%/}") ]] && found+=("${d%/}")
+  done
+  if (( ${#found[@]} == 1 )); then
+    note "Using the MyVirt files in ${found[0]}"
+    if (( ASSUME_YES )); then exec bash "${found[0]}/update.sh" --yes; else exec bash "${found[0]}/update.sh"; fi
+  fi
+  ip=$(hostname -I 2>/dev/null | awk '{print $1}') || true
+  die "The copy of MyVirt in $SRC_DIR is not complete. Missing:
+$missing
+
+  Nothing was changed. Copy the whole folder again, including its subfolders. In PowerShell on your PC
+  (the folder may have any name, but should not exist yet):
+
+    scp -r E:\\myvirt ${SUDO_USER:-yourname}@${ip:-<server>}:myvirt-$(date +%Y%m%d)"
+}
+
 require_installed() {
   [[ -f $ENV_FILE && -d $APP_DIR/myvirt ]] || die "MyVirt is not installed on this server yet – run: sudo bash install.sh"
 }
@@ -55,7 +84,7 @@ network_change_running() {
 }
 
 agent_busy() {   # a backup, restore or VM transfer is running
-  systemctl list-units --no-legend --state=running 'myvirt-agent@*' 2>/dev/null | grep -q .
+  [[ -n $(systemctl list-units --no-legend --state=running 'myvirt-agent@*' 2>/dev/null) ]]
 }
 
 # ----------------------------------------------------------------------- backup
@@ -89,7 +118,7 @@ EOF
 
 # ----------------------------------------------------------------------- update
 do_update() {
-  [[ -f "$SRC_DIR/myvirt/main.py" && -f "$SRC_DIR/install.sh" ]] || die "Run this script from the new MyVirt folder"
+  find_source
   require_installed
   local old new ts
   old=$(version_of "$APP_DIR"); old=${old:-unknown}

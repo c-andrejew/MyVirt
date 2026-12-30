@@ -148,7 +148,9 @@ password is not stored, and *Remove link* revokes the key at once.
 - **Move or copy** (menu ⋯ of a machine): the data goes directly from server to server, encrypted. A running machine is shut down
   for a move and started again on the other server; the original is deleted only after the other server confirmed
   that everything arrived. Snapshots, physical disks and passed-through devices are not transferred.
-- All linked servers should run the same MyVirt version (2.0 or newer).
+- All linked servers should run the same MyVirt version (2.0 or newer). Different Ubuntu versions are fine, with two
+  limits: containers need Ubuntu 24.04 or newer, and a VM with a TPM (Windows 11) that ran on a newer Ubuntu usually cannot
+  move to an older one, because the older TPM software cannot read its data. MyVirt checks both before it touches the machine.
 
 **PCI passthrough**: enable VT-d/AMD-Vi in the BIOS and add `intel_iommu=on iommu=pt`
 (or `amd_iommu=on iommu=pt`) to `GRUB_CMDLINE_LINUX_DEFAULT`, then run `sudo update-grub` and reboot.

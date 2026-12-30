@@ -89,13 +89,15 @@ def _routes(state: dict) -> None:
 
 
 def keep_foreign_routes() -> None:
+    d = os.path.dirname(NETWORKD_CONF)
+    os.makedirs(d, exist_ok=True)
+    os.chmod(d, 0o755)  # networkd runs as its own user and must be able to read it (the agent's umask is 077)
     try:
         with open(NETWORKD_CONF) as f:
             if f.read() == NETWORKD_CONTENT:
                 return
     except OSError:
         pass
-    os.makedirs(os.path.dirname(NETWORKD_CONF), mode=0o755, exist_ok=True)
     write_file(NETWORKD_CONF, NETWORKD_CONTENT, 0o644)
 
 

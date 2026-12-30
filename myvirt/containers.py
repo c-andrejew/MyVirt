@@ -34,6 +34,11 @@ STATES = {"Running": "running", "Stopped": "stopped", "Frozen": "paused", "Error
           "Starting": "running", "Stopping": "shutting-down", "Freezing": "paused"}
 NOT_AVAILABLE = ("Containers need Incus, which is part of Ubuntu 24.04 and newer. Run update.sh from the current "
                  "MyVirt version to install it, or check: systemctl status incus")
+try:
+    if platform.freedesktop_os_release().get("VERSION_ID", "").startswith("22."):
+        NOT_AVAILABLE = "Containers need Ubuntu 24.04 or newer; this server runs Ubuntu 22.04."
+except OSError:
+    pass
 _cache: tuple[float, list] = (0.0, [])
 _cache_lock = threading.Lock()
 

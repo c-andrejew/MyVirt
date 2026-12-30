@@ -4,7 +4,7 @@
 # MyVirt's config, database and /var/lib/myvirt including ISOs and disks!).
 set -euo pipefail
 [[ $EUID -eq 0 ]] || { echo "Run as root" >&2; exit 1; }
-if systemctl list-units --no-legend --state=running 'myvirt-agent@*' 2>/dev/null | grep -q .; then
+if [[ -n $(systemctl list-units --no-legend --state=running 'myvirt-agent@*' 2>/dev/null) ]]; then
   echo "A backup, restore or VM transfer is running (Tasks page). Wait until it has finished, then uninstall." >&2
   exit 1
 fi

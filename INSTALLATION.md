@@ -163,6 +163,9 @@ VMs, disks, ISO images, users, passwords and settings are kept.
    scp -r E:\myvirt yourname@192.168.1.20:myvirt-new
    ```
 
+   The name does not matter, but `-r` does (it copies the subfolders). If files are missing, `update.sh` lists them
+   and changes nothing.
+
 2. **Connect to the server** and start the update:
 
    ```
