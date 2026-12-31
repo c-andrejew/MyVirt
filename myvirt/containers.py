@@ -295,7 +295,7 @@ def _load_images() -> list[dict]:
         if root and aliases and ALIAS_RE.match(aliases[0]):
             out.append({"os": p.get("os") or "?", "release": p.get("release_title") or p.get("release") or "",
                         "variant": p["variant"], "alias": aliases[0], "size": root.get("size"),
-                        "nesting": _needs_nesting(aliases[0]), "install": ctsetup.supported(aliases[0])})
+                        "nesting": _needs_nesting(aliases[0]), "install": ctsetup.offered(aliases[0])})
     def newest_first(x):  # 3.10 before 3.9, names like "edge" after the numbers
         num = re.match(r"\d+(\.\d+)*", (x["alias"].split("/") + [""])[1])
         ver = [int(n) for n in num.group().split(".")] if num else []
@@ -316,7 +316,7 @@ def images():
             log.warning("image list: %s", e)
             if not _images[1]:
                 return {"images": [{"os": o, "release": r, "variant": "default", "alias": a, "size": None,
-                                    "nesting": _needs_nesting(a), "install": ctsetup.supported(a)}
+                                    "nesting": _needs_nesting(a), "install": ctsetup.offered(a)}
                                    for o, r, a in _FALLBACK],
                         "warning": "The image server images.linuxcontainers.org did not answer – this is a short built-in list."}
     return {"images": _images[1], "warning": None}
@@ -335,7 +335,8 @@ class ContainerCreate(BaseModel):
     password: str = Field("", max_length=200)
     ssh_key: str = Field("", max_length=8000)
     nesting: bool | None = None  # None: if the system needs it
-    install: list[Literal["openssh", "wireguard", "htop"]] = Field(default_factory=list, max_length=10)
+    install: list[Literal["openssh", "wireguard", "htop", "nano"]] = Field(default_factory=list, max_length=10)
+    root_login: bool = False  # SSH accepts root with the password
     autostart: bool = False
     start: bool = True
 
@@ -405,10 +406,10 @@ def _exec(name: str, command: list[str], env: dict, on_wait=None) -> int:
     return ((op.get("metadata") or {}).get("return")) or 0
 
 
-def _install(name: str, wanted: list[str], task: tasks.Task) -> str:
+def _install(name: str, wanted: list[str], root_login: bool, task: tasks.Task) -> str:
     """Install programs in the running container. Returns the end of the task's message: the container
     itself is ready, so a program that cannot be installed is reported but is no error."""
-    done, failed, why = [], [], f"see {ctsetup.LOG} in the container"
+    done, failed, login, why = [], [], not root_login, f"see {ctsetup.LOG} in the container"
 
     def step(what: str) -> bool:
         end = time.monotonic() + 900
@@ -424,6 +425,8 @@ def _install(name: str, wanted: list[str], task: tasks.Task) -> str:
             for n, p in enumerate(wanted):
                 task.update(94 + 5 * n / len(wanted), f"Installing {ctsetup.PROGRAMS[p]}")
                 (done if step(p) else failed).append(p)
+                if p == "openssh" and p in done and root_login:
+                    login = step("root-login")
         else:
             why = "the container did not reach the package servers on the internet"
     except TimeoutError:
@@ -432,7 +435,8 @@ def _install(name: str, wanted: list[str], task: tasks.Task) -> str:
         why = str(e)
     failed = [p for p in wanted if p not in done]
     names = lambda items: ", ".join(ctsetup.PROGRAMS[p] for p in items)  # noqa: E731
-    return (f" with {names(done)}" if done else "") + (f" (not installed: {names(failed)} – {why})" if failed else "")
+    return ((f" with {names(done)}" if done else "") + (f" (not installed: {names(failed)} – {why})" if failed else "")
+            + ("" if login or "openssh" in failed else f" (root login with password could not be allowed – see {ctsetup.LOG} in the container)"))
 
 
 def _put_ssh_key(name: str, keys: str) -> None:
@@ -458,10 +462,12 @@ def create_container(body: ContainerCreate):
     if any(ord(c) < 32 for c in body.password):
         raise HTTPException(400, "The password contains invalid characters")
     programs = [p for p in ctsetup.PROGRAMS if p in body.install]
-    if programs and not ctsetup.supported(body.image):
+    if programs and not ctsetup.offered(body.image):
         raise HTTPException(400, "MyVirt cannot install programs in this system")
     if programs and body.network == "none":
         raise HTTPException(400, "Without a network the chosen programs cannot be installed")
+    if body.root_login and not (body.password and "openssh" in programs):
+        raise HTTPException(400, "Root login with password needs a root password and OpenSSH server")
     config = {"limits.cpu": str(body.vcpus), "limits.memory": f"{body.memory_mb}MiB",
               "boot.autostart": "true" if body.autostart else "false", "user.myvirt.created": str(int(time.time()))}
     if _needs_nesting(body.image) if body.nesting is None else body.nesting:
@@ -498,7 +504,7 @@ def create_container(body: ContainerCreate):
                                {"MV_PW": body.password, "PATH": "/usr/sbin:/usr/bin:/sbin:/bin"})
                     warn = "" if rc == 0 else " (the root password could not be set)"
                 if programs:
-                    warn = _install(body.name, programs, task) + warn
+                    warn = _install(body.name, programs, body.root_login, task) + warn
                 if not body.start:
                     incus.run("PUT", f"/1.0/instances/{incus.q(body.name)}/state", {"action": "stop", "timeout": 30, "force": True})
         finally:

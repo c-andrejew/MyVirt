@@ -7,11 +7,14 @@ async function createWizard(node = S.node) {
     disk_mode: 'new', disk_gb: 32, disk_pool: 'myvirt-images', disk_bus: 'virtio', existing_disk: '', physical_disk: '',
     vcpus: 2, memory_mb: 2048, network: '', nic_model: 'virtio', autostart: false, start: true,
     ct_os: 'Ubuntu', image: '', password: '', ssh_key: '', nesting: false, ct_vcpus: 1, ct_memory: 512, ct_disk: 8,
-    app_openssh: false, app_wireguard: false, app_htop: false,
+    app_openssh: false, app_wireguard: false, app_htop: false, app_nano: false, root_login: false,
   };
-  const APPS = { openssh: 'OpenSSH server', wireguard: 'WireGuard', htop: 'htop' };
-  const canInstall = () => !!((d.images || []).find(i => i.alias === w.image) || {}).install;  // not offered by older linked servers
-  const apps = () => (canInstall() ? Object.keys(APPS).filter(a => w['app_' + a]) : []);
+  const APPS = { openssh: 'OpenSSH server', wireguard: 'WireGuard', htop: 'htop', nano: 'nano' };
+  // what the server can install in this image; linked servers with MyVirt 2.2 say "true", older ones nothing
+  const offered = () => { const o = ((d.images || []).find(i => i.alias === w.image) || {}).install; return o === true ? ['openssh', 'wireguard', 'htop'] : o || []; };
+  const apps = () => offered().filter(a => APPS[a] && w['app_' + a]);
+  const canRootLogin = () => offered().includes('nano');  // both came with MyVirt 2.3
+  const rootLogin = () => w.root_login && canRootLogin() && apps().includes('openssh');
   const servers = [{ id: '', name: S.hostname }, ...S.nodes.filter(n => n.manage)];
   const STEPS = {
     vm: [['general', 'General'], ['os', 'OS'], ['system', 'System'], ['disk', 'Disk'], ['cpu', 'CPU & memory'], ['network', 'Network'], ['confirm', 'Confirm']],
@@ -94,10 +97,11 @@ async function createWizard(node = S.node) {
         ${f({ name: 'ct_os', label: 'System', type: 'select', options: systems.map(o => ({ value: o, label: o })) })}
         ${f({ name: 'image', label: 'Version', type: 'select', options: list.map(i => ({ value: i.alias, label: imageLabel(i) })) })}
         <div class="full muted small">Official images of the LXC project (images.linuxcontainers.org). The first download is kept for later containers.</div>
-        ${f({ name: 'password', label: 'Root password (optional)', type: 'password', hint: 'The terminal in MyVirt works without it' })}
-        ${f({ name: 'ssh_key', label: 'SSH public key (optional)', type: 'textarea', mono: true, placeholder: 'ssh-ed25519 AAAA…', hint: canInstall() ? 'To log in as root with SSH – also tick OpenSSH server below' : 'Most images need an SSH server installed first' })}
-        ${canInstall() ? html`<div class="field full"><span>Install right away (optional)</span><div class="check-list inline">${Object.entries(APPS).map(([k, label]) => f({ name: 'app_' + k, label, type: 'checkbox' }))}</div>
-          <small class="hint">Needs internet access; creating the container then takes longer. SSH accepts the key above; most systems refuse the root password there.</small></div>` : ''}</div>`;
+        <div class="stack" style="gap:10px">${f({ name: 'password', label: 'Root password (optional)', type: 'password', hint: 'The terminal in MyVirt works without it' })}
+          ${canRootLogin() ? f({ name: 'root_login', label: 'Allow root login with password', type: 'checkbox', hint: 'By SSH, needs OpenSSH server. Every device in its network can then try passwords, so choose a strong one.' }) : ''}</div>
+        ${f({ name: 'ssh_key', label: 'SSH public key (optional)', type: 'textarea', mono: true, placeholder: 'ssh-ed25519 AAAA…', hint: offered().length ? 'To log in as root with SSH – also tick OpenSSH server below' : 'Most images need an SSH server installed first' })}
+        ${offered().length ? html`<div class="field full"><span>Install right away (optional)</span><div class="check-list inline">${offered().filter(k => APPS[k]).map(k => f({ name: 'app_' + k, label: APPS[k], type: 'checkbox' }))}</div>
+          <small class="hint">Needs internet access; creating the container then takes longer. SSH accepts the key above, and the root password only if you allow it.</small></div>` : ''}</div>`;
     },
     resources: () => html`<div class="form-grid">
       ${f({ name: 'ct_vcpus', label: 'CPUs', type: 'number', min: 1, max: 512, hint: 'Can be changed while it runs' })}
@@ -122,6 +126,7 @@ async function createWizard(node = S.node) {
           <dt>Image</dt><dd>${w.image}</dd>
           <dt>Limits</dt><dd>${w.ct_vcpus} CPU${w.ct_vcpus > 1 ? 's' : ''} · ${fmtMiB(w.ct_memory)} memory · ${w.ct_disk} GiB disk</dd>
           ${apps().length ? html`<dt>Programs</dt><dd>${apps().map(a => APPS[a]).join(', ')}</dd>` : ''}
+          ${rootLogin() ? html`<dt>SSH</dt><dd>root may log in with the password</dd>` : ''}
           ${w.nesting ? html`<dt>Nesting</dt><dd>allowed</dd>` : ''}`}
         ${net}</dl>
         ${w.type === 'vm' && w.disk_mode === 'physical' && pd && pd.content.length ? html`<div class="notice warn small">This disk is not empty (${diskContent(pd)}). Installing a system on it erases that data.</div>` : ''}
@@ -176,8 +181,10 @@ async function createWizard(node = S.node) {
   }
   m.content.addEventListener('change', async e => {
     const n = e.target.name;
-    if (!['type', 'node', 'os_type', 'disk_mode', 'network', 'ct_os'].includes(n)) return;
+    if (!['type', 'node', 'os_type', 'disk_mode', 'network', 'ct_os', 'root_login', 'app_openssh'].includes(n)) return;
     collect();
+    if (n === 'root_login' && w.root_login) w.app_openssh = true;
+    if (n === 'app_openssh' && !w.app_openssh) w.root_login = false;
     if (n === 'os_type') applyOsDefaults();
     if (n === 'node') {
       m.error('');
@@ -198,7 +205,10 @@ async function createWizard(node = S.node) {
         if (w.disk_mode === 'physical' && !w.physical_disk) throw new Error('No physical disk is free');
       },
       cpu: () => { if (!(w.vcpus >= 1) || !(w.memory_mb >= 128)) throw new Error('Check CPU and memory values'); },
-      image: () => { if (!w.image) throw new Error('Choose an image'); },
+      image: () => {
+        if (!w.image) throw new Error('Choose an image');
+        if (rootLogin() && !w.password) throw new Error('Enter a root password, or untick "Allow root login with password"');
+      },
       resources: () => { if (!(w.ct_vcpus >= 1) || !(w.ct_memory >= 64) || !(w.ct_disk >= 1)) throw new Error('Check the values'); },
       network: () => { if (ct && w.network === 'none' && apps().length) throw new Error('Without a network the chosen programs cannot be installed'); },
     }[at()];
@@ -230,7 +240,7 @@ async function createWizard(node = S.node) {
   async function createCT() {
     const r = await POST('/api/containers', {
       name: w.name, description: w.description, image: w.image, vcpus: w.ct_vcpus, memory_mb: w.ct_memory, disk_gb: w.ct_disk,
-      network: w.network, password: w.password, ssh_key: w.ssh_key, nesting: w.nesting, install: apps(), autostart: w.autostart, start: w.start,
+      network: w.network, password: w.password, ssh_key: w.ssh_key, nesting: w.nesting, install: apps(), root_login: rootLogin(), autostart: w.autostart, start: w.start,
     }, w.node);
     m.close(r);
     toast(`Creating container ${w.name} – progress is shown under Tasks`, 'ok');

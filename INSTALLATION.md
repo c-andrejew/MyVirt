@@ -77,8 +77,8 @@ Log in with user **admin** and your password.
 3. The VM's screen opens in your browser. Install the operating system as usual.
 
 For small Linux services you can choose **Container (LXC)** instead: no installer file is needed, it starts in
-seconds, and its terminal opens in the browser. In the step *Image* you can tick OpenSSH server, WireGuard and htop to
-have them installed right away.
+seconds, and its terminal opens in the browser. In the step *Image* you can tick OpenSSH server, WireGuard, htop and nano to
+have them installed right away. To log in by SSH with the root password, also tick **Allow root login with password**.
 
 MyVirt starts automatically whenever the server is switched on.
 
