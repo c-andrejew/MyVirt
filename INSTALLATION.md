@@ -2,7 +2,8 @@
 
 ## What you need
 
-- **A server computer** with **Ubuntu Server 24.04 or 26.04** installed and connected to your network.
+- **A server computer** with **Ubuntu Server 22.04, 24.04 or 26.04** installed and connected to your network.
+  For a new server take 26.04; older versions lack a few features, for example containers on 22.04 (list in README.md).
   If it isn't installed yet: download it from ubuntu.com/download/server, put it on a USB
   stick (for example with *balenaEtcher*) and install it. During setup, tick **"Install OpenSSH server"**.
 - **Virtualization switched on** in the server's BIOS. It is often called *Intel VT-x*,
@@ -199,6 +200,7 @@ Before every update, `update.sh` saves the program files and the database to
 |---|---|
 | Forgot the password | On the server: `sudo myvirt-admin set-password admin` |
 | Page does not open | Check that the server is on and on the same network, and that the address starts with **https://** |
+| Page does not open after upgrading Ubuntu to a newer version | Copy the current myvirt folder to the server and run `sudo bash update.sh` once (see *Updating MyVirt*). Your VMs are not affected |
 | Installer warns about virtualization | Switch on VT-x / AMD-V / SVM in the server's BIOS and run the installer again |
 | Any other error | The installer shows what failed. Send the file `/var/log/myvirt-install.log` to your IT contact |
 | Server unreachable after creating a bridge | Wait 2 minutes – the old network settings come back by themselves. Then open MyVirt at the old address |

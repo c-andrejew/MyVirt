@@ -165,6 +165,8 @@ do_update() {
 }
 
 # ----------------------------------------------------------------------- rollback
+python_works() { "$VENV/bin/python" -c 'import fastapi, uvicorn, psutil, websockets, libvirt' >/dev/null 2>&1; }
+
 do_rollback() {
   require_installed
   local list last ver ts u
@@ -197,6 +199,12 @@ do_rollback() {
   done
   mv "$APP_DIR" "$APP_DIR.rolled-back-$ts"
   tar -xzf "$last" -C /
+  # after an Ubuntu upgrade the Python environment must be built again
+  if ! python_works; then
+    echo "  Building the Python environment for this Ubuntu version again …"
+    ( source "$SRC_DIR/install.sh" && step_python ) >>/var/log/myvirt-install.log 2>&1 || true
+    python_works || die "The Python environment could not be built. See /var/log/myvirt-install.log"
+  fi
   "$VENV/bin/python" -m compileall -q "$APP_DIR/myvirt" >/dev/null 2>&1 || true
   # an older version may run as root and expect root-owned data – root can read everything,
   # so no ownership change is needed in that direction

@@ -32,6 +32,7 @@ DATA_DIR=/var/lib/myvirt
 ADMIN_CLI=/usr/local/bin/myvirt-admin
 PW_FILE=/root/myvirt-initial-password.txt
 LOG=/var/log/myvirt-install.log
+NO_LXC=/run/myvirt-no-lxc   # exists after a step noticed that containers could not be set up
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 if [[ -t 1 ]]; then
@@ -158,6 +159,9 @@ preflight() {
   title "1. System check"
   # shellcheck disable=SC1091
   . /etc/os-release
+  if [[ ${ID:-} == ubuntu && ${VERSION_ID%%.*} -lt 22 ]]; then
+    die "MyVirt needs Ubuntu 22.04 or newer; this server runs ${PRETTY_NAME}."
+  fi
   if [[ ${ID:-} == ubuntu ]]; then ok "${PRETTY_NAME}"; else note "Detected '${PRETTY_NAME:-unknown}' – MyVirt is made for Ubuntu Server."; fi
   local cores mem_gib
   cores=$(nproc 2>/dev/null || echo "?")
@@ -305,20 +309,24 @@ step_packages() {
     nftables cifs-utils btrfs-progs
   # LXC containers (Ubuntu 24.04 and newer). Without the package MyVirt manages only VMs.
   if has_incus; then
-    apt-get install -y --no-install-recommends incus
+    apt-get install -y --no-install-recommends incus || : > "$NO_LXC"
   else
     echo "Ubuntu $(. /etc/os-release; echo "$VERSION_ID") has no 'incus' package - LXC containers are not available"
   fi
 }
 
 # Containers live in one thin btrfs image: disk limits per container and instant snapshots.
+# Containers are an extra: whatever goes wrong here, VMs and everything else are still installed.
 step_containers() {
   command -v incus >/dev/null || { echo "incus is not installed - skipped"; return 0; }
-  systemctl enable --now incus.socket
+  setup_incus || { echo "LXC containers could not be set up"; : > "$NO_LXC"; }
+}
+setup_incus() {   # runs without "set -e" (see above), so every important line has its own check
+  systemctl enable --now incus.socket || return 1
   systemctl enable incus-startup.service 2>/dev/null || true
   local i
   for i in $(seq 1 30); do incus admin waitready --timeout=5 >/dev/null 2>&1 && break; sleep 1; done
-  usermod -aG incus-admin "$SERVICE_USER"
+  usermod -aG incus-admin "$SERVICE_USER" || return 1
   if incus storage show myvirt >/dev/null 2>&1; then echo "container storage exists"; return 0; fi
   # thin: takes space only as containers grow
   local size; size=$(( $(free_gib /var/lib/incus) * 6 / 10 ))
@@ -368,13 +376,23 @@ step_app() {
   find "$APP_DIR" -name '__pycache__' -prune -exec rm -rf {} +
 }
 
+# Does the Python environment belong to the Python of this Ubuntu? After an Ubuntu upgrade it does
+# not: its packages lie in lib/python<old version> and only those of Ubuntu itself are still found.
+venv_fits() {
+  "$VENV/bin/python" - "$VENV" >/dev/null 2>&1 <<'EOF'
+import sys, libvirt, pip
+sys.exit(not pip.__file__.startswith(sys.argv[1] + "/lib/python%d.%d/" % sys.version_info[:2]))
+EOF
+}
+
 step_python() {
-  if ! "$VENV/bin/python" -c 'import libvirt' >/dev/null 2>&1; then
+  if ! venv_fits; then
+    echo "creating the Python environment for $(python3 -V)"
     rm -rf "$VENV"
     python3 -m venv --system-site-packages "$VENV"
   fi
-  "$VENV/bin/pip" install --upgrade pip
-  "$VENV/bin/pip" install --upgrade -r "$APP_DIR/requirements.txt"
+  "$VENV/bin/python" -m pip install --upgrade pip
+  "$VENV/bin/python" -m pip install --upgrade -r "$APP_DIR/requirements.txt"
   "$VENV/bin/python" -c 'import libvirt, fastapi, uvicorn, psutil'
   # the service user cannot write __pycache__ below /opt – compile once here
   "$VENV/bin/python" -m compileall -q "$APP_DIR/myvirt"
@@ -563,12 +581,14 @@ step_service() {
 
 install_all() {
   title "4. Installation"
+  rm -f "$NO_LXC"
   printf '%s  Details are written to %s%s\n\n' "$DIM" "$LOG" "$RST"
   run_step "Installing system packages (takes a few minutes)" step_packages
   run_step "Configuring libvirt"                              step_libvirt
   local lxc="Setting up LXC containers"
-  [[ ${VERSION_ID:-} == 22.* ]] && lxc="LXC containers: skipped, they need Ubuntu 24.04 or newer"
+  command -v incus >/dev/null || [[ -e $NO_LXC ]] || lxc="LXC containers: skipped, they need Ubuntu 24.04 or newer"
   run_step "$lxc"                                             step_containers
+  if [[ -e $NO_LXC ]]; then rm -f "$NO_LXC"; note "LXC containers could not be set up. VMs are not affected. Run update.sh again later, details are in $LOG"; fi
   run_step "Copying MyVirt to $PREFIX"                        step_app
   run_step "Setting up Python environment"                    step_python
   run_step "Installing browser console (noVNC)"               step_novnc

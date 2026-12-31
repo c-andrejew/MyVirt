@@ -24,7 +24,14 @@ All building blocks are free for commercial use. See [THIRD_PARTY_LICENSES.md](T
 
 ## Requirements
 
-- Ubuntu Server 24.04 LTS or 26.04 LTS, x86-64 (22.04 LTS works without containers)
+- Ubuntu Server 22.04, 24.04 or 26.04 LTS, x86-64. The installer adapts to the version; older ones lack a few features:
+
+  | | 22.04 | 24.04 | 26.04 |
+  |---|---|---|---|
+  | VMs, networks, firewall, VPN, backups, linked servers, physical disks | yes | yes | yes |
+  | Containers (LXC) | no | yes | yes |
+  | Snapshots of running VMs with UEFI firmware (shut down: always possible) | no | no | yes |
+
 - CPU virtualization enabled in BIOS/UEFI (Intel VT-x / AMD-V)
 - Internet access during installation (apt, PyPI, noVNC from GitHub, xterm.js from npmjs.org)
 
@@ -52,6 +59,9 @@ At the end it prints the URL to open, e.g. `https://192.168.1.20:8006`. Your bro
 
 **Re-running** `install.sh` upgrades MyVirt in place and keeps VMs, disks, users and settings.
 It asks for the port again and offers to reset a login's password.
+
+**After upgrading Ubuntu** (e.g. 22.04 → 24.04), run `sudo bash update.sh` once from the MyVirt folder, even if MyVirt
+itself is not newer: Ubuntu then has another Python version, and MyVirt's Python environment must be built again.
 
 **Unattended install** (scripts, automation): `sudo bash install.sh --yes`. It uses the defaults,
 or these environment variables: `MYVIRT_PORT`, `MYVIRT_ADMIN_USER`, `MYVIRT_ADMIN_PASSWORD`,
@@ -127,7 +137,7 @@ passed as a PCIe device. Snapshots and backups do not include physical disks.
 
 **Snapshots** live inside the machine's own disk: good before an update, no protection against a broken disk.
 A running VM's memory is saved too. Running VMs with UEFI firmware need libvirt 10.10 or newer (Ubuntu 26.04);
-on 24.04, shut such a VM down first.
+on 22.04 and 24.04, shut such a VM down first.
 
 **Backups**: first add a target under **Backups** (SMB share, drive with a file system, or folder), then a job:
 which machines (or all, also future ones), when, and how many to keep. A backup stays as long as one rule wants it
