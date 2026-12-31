@@ -155,7 +155,8 @@ in the storage pool `myvirt`, one thin btrfs image below `/var/lib/incus`. CPU, 
 changed while a container runs. They always apply, even though `lscpu` and `df` inside a container show the CPUs and
 the storage of the whole server (`nproc` shows the real number). New containers with systemd (Ubuntu, Debian, Fedora, …) get *nesting*, because their
 network may not start without it; they stay unprivileged. For others (e.g. Alpine) allow it to run Docker or Podman
-inside. Containers need the `incus` package of Ubuntu 24.04 or newer.
+inside. OpenSSH server, WireGuard and htop can be installed while the container is created (log in the container:
+`/var/log/myvirt-setup.log`). Containers need the `incus` package of Ubuntu 24.04 or newer.
 
 **Virtual networks**: **Network → Create network**. *NAT* machines share the server's address, *routed*
 ones keep their own (your router then needs a route to that subnet), *isolated* ones only see each other.

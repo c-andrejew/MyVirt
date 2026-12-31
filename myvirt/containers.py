@@ -13,6 +13,7 @@ import time
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from typing import Literal
 
 import libvirt
 import psutil
@@ -20,7 +21,7 @@ from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from . import agent, auth, db, lv, network, tasks
+from . import agent, auth, ctsetup, db, lv, network, tasks
 
 log = logging.getLogger("myvirt.containers")
 router = APIRouter(prefix="/api/containers", tags=["containers"])
@@ -294,7 +295,7 @@ def _load_images() -> list[dict]:
         if root and aliases and ALIAS_RE.match(aliases[0]):
             out.append({"os": p.get("os") or "?", "release": p.get("release_title") or p.get("release") or "",
                         "variant": p["variant"], "alias": aliases[0], "size": root.get("size"),
-                        "nesting": _needs_nesting(aliases[0])})
+                        "nesting": _needs_nesting(aliases[0]), "install": ctsetup.supported(aliases[0])})
     def newest_first(x):  # 3.10 before 3.9, names like "edge" after the numbers
         num = re.match(r"\d+(\.\d+)*", (x["alias"].split("/") + [""])[1])
         ver = [int(n) for n in num.group().split(".")] if num else []
@@ -315,7 +316,7 @@ def images():
             log.warning("image list: %s", e)
             if not _images[1]:
                 return {"images": [{"os": o, "release": r, "variant": "default", "alias": a, "size": None,
-                                    "nesting": _needs_nesting(a)}
+                                    "nesting": _needs_nesting(a), "install": ctsetup.supported(a)}
                                    for o, r, a in _FALLBACK],
                         "warning": "The image server images.linuxcontainers.org did not answer – this is a short built-in list."}
     return {"images": _images[1], "warning": None}
@@ -334,6 +335,7 @@ class ContainerCreate(BaseModel):
     password: str = Field("", max_length=200)
     ssh_key: str = Field("", max_length=8000)
     nesting: bool | None = None  # None: if the system needs it
+    install: list[Literal["openssh", "wireguard", "htop"]] = Field(default_factory=list, max_length=10)
     autostart: bool = False
     start: bool = True
 
@@ -396,11 +398,41 @@ def _nic_device(spec: str, dev: str) -> dict:
     return {"type": "nic", "nictype": "bridged", "parent": network.bridge_of(spec), "name": dev}
 
 
-def _exec(name: str, command: list[str], env: dict) -> int:
+def _exec(name: str, command: list[str], env: dict, on_wait=None) -> int:
     op = incus.run("POST", f"/1.0/instances/{incus.q(name)}/exec",
                    {"command": command, "environment": env, "wait-for-websocket": False, "interactive": False,
-                    "record-output": False})
+                    "record-output": False}, on_wait)
     return ((op.get("metadata") or {}).get("return")) or 0
+
+
+def _install(name: str, wanted: list[str], task: tasks.Task) -> str:
+    """Install programs in the running container. Returns the end of the task's message: the container
+    itself is ready, so a program that cannot be installed is reported but is no error."""
+    done, failed, why = [], [], f"see {ctsetup.LOG} in the container"
+
+    def step(what: str) -> bool:
+        end = time.monotonic() + 900
+
+        def tick(_op):
+            if task.cancelled or time.monotonic() > end:
+                raise TimeoutError
+        return _exec(name, ["/bin/sh", "-c", ctsetup.SCRIPT, "sh", what], ctsetup.ENV, tick) == 0
+
+    try:
+        task.update(92, "Waiting for the container's network")
+        if step("prepare"):
+            for n, p in enumerate(wanted):
+                task.update(94 + 5 * n / len(wanted), f"Installing {ctsetup.PROGRAMS[p]}")
+                (done if step(p) else failed).append(p)
+        else:
+            why = "the container did not reach the package servers on the internet"
+    except TimeoutError:
+        why = "cancelled" if task.cancelled else "it took too long"
+    except incus.IncusError as e:
+        why = str(e)
+    failed = [p for p in wanted if p not in done]
+    names = lambda items: ", ".join(ctsetup.PROGRAMS[p] for p in items)  # noqa: E731
+    return (f" with {names(done)}" if done else "") + (f" (not installed: {names(failed)} – {why})" if failed else "")
 
 
 def _put_ssh_key(name: str, keys: str) -> None:
@@ -425,6 +457,11 @@ def create_container(body: ContainerCreate):
         raise HTTPException(400, "That is not an SSH public key (it starts with ssh-ed25519 or ssh-rsa)")
     if any(ord(c) < 32 for c in body.password):
         raise HTTPException(400, "The password contains invalid characters")
+    programs = [p for p in ctsetup.PROGRAMS if p in body.install]
+    if programs and not ctsetup.supported(body.image):
+        raise HTTPException(400, "MyVirt cannot install programs in this system")
+    if programs and body.network == "none":
+        raise HTTPException(400, "Without a network the chosen programs cannot be installed")
     config = {"limits.cpu": str(body.vcpus), "limits.memory": f"{body.memory_mb}MiB",
               "boot.autostart": "true" if body.autostart else "false", "user.myvirt.created": str(int(time.time()))}
     if _needs_nesting(body.image) if body.nesting is None else body.nesting:
@@ -453,13 +490,15 @@ def create_container(body: ContainerCreate):
                 _put_ssh_key(body.name, "\n".join(keys))
             network.sync_guests()
             warn = ""
-            if body.start or body.password:
+            if body.start or body.password or programs:
                 task.update(90, "Starting")
                 incus.run("PUT", f"/1.0/instances/{incus.q(body.name)}/state", {"action": "start", "timeout": 60})
                 if body.password:
                     rc = _exec(body.name, ["/bin/sh", "-c", "printf 'root:%s\\n' \"$MV_PW\" | chpasswd"],
                                {"MV_PW": body.password, "PATH": "/usr/sbin:/usr/bin:/sbin:/bin"})
                     warn = "" if rc == 0 else " (the root password could not be set)"
+                if programs:
+                    warn = _install(body.name, programs, task) + warn
                 if not body.start:
                     incus.run("PUT", f"/1.0/instances/{incus.q(body.name)}/state", {"action": "stop", "timeout": 30, "force": True})
         finally:
