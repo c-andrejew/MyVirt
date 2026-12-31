@@ -317,7 +317,7 @@ async function viewCT(main, alive, uuid, tab) {
           ${row('Nesting (systemd, Docker, Podman)', ct.nesting ? 'allowed' : 'not allowed', edit)}
           ${ct.nics.map(n => row(`Network (${n.dev})`, html`${n.source} <span class="mono muted small">${n.mac}</span> <span class="mono">${n.ips.join(', ')}</span>`,
             html`<button class="sm" data-act="nic" data-dev="${n.dev}" data-net="${n.network ? 'network:' + n.network : 'bridge:' + n.bridge}">Change network</button> <button class="sm danger" data-act="nic-del" data-dev="${n.dev}">Remove</button>`))}
-        </tbody></table></div></div>`);
+        </tbody></table></div><div class="card-body muted small">The limits always apply, even though some programs inside show the size of the whole server: <code>lscpu</code> counts all its CPUs (<code>nproc</code> shows the real number) and <code>df</code> shows the storage of all containers.</div></div>`);
     },
     snapshots: () => tabSnapshots(body, alive, ct, base, () => { reload(); refreshVMs(); }),
     backups: () => tabGuestBackups(body, alive, ct),

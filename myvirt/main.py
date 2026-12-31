@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import (__version__, auth, backups, config, console, containers, db, devices, hostnet, isos, lv,
-               metrics, network, nodes, storage, tasks, transfer, vms)
+               metrics, network, nodes, storage, tasks, transfer, updates, vms)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("myvirt")
@@ -105,7 +105,7 @@ protected = [Depends(auth.require_user)]
 app.include_router(auth.router)
 for r in (vms.router, storage.router, isos.router, devices.router, network.router,
           network.guest_router, hostnet.router, metrics.router, tasks.router, backups.router,
-          containers.router, transfer.router):
+          containers.router, transfer.router, updates.router):
     app.include_router(r, dependencies=protected)
 app.include_router(console.router)
 app.include_router(containers.ws_router)

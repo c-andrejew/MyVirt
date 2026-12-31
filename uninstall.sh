@@ -20,7 +20,7 @@ rm -f /etc/systemd/system/myvirt.service /etc/systemd/system/myvirt-netcfg.servi
       /etc/systemd/system/myvirt-firewall.service \
       /usr/local/bin/myvirt-admin
 systemctl daemon-reload
-rm -rf /opt/myvirt
+rm -rf /opt/myvirt /var/lib/myvirt-update
 echo "MyVirt service removed. VMs remain defined in libvirt (see: virsh list --all)."
 if command -v incus >/dev/null 2>&1 && incus storage show myvirt >/dev/null 2>&1; then
   echo "LXC containers stay in Incus and keep running (see: sudo incus list)."

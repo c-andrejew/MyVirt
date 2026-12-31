@@ -157,6 +157,12 @@ From now on, the left menu shows the machines of all servers. In a machine's men
 Your VMs keep running during the update; only the web page restarts for a few seconds.
 VMs, disks, ISO images, users, passwords and settings are kept.
 
+**In the browser (from version 2.1):** open **Settings**, click **Check for updates** and, if there is a new version,
+**Install**. The page reloads by itself at the end. If the update fails, the old version comes back by itself.
+MyVirt never updates on its own. With several linked servers, do this on each server's own page.
+
+**By hand** (from older versions, or without internet access):
+
 1. **Copy the new myvirt folder to the server** (from Windows PowerShell, as in step 2).
    Copy it to a new name, so the old copy is not mixed with the new one:
 
@@ -186,6 +192,8 @@ VMs, disks, ISO images, users, passwords and settings are kept.
 ```
 sudo bash update.sh --rollback
 ```
+
+After an update from the browser, first type `cd /var/lib/myvirt-update/MyVirt`.
 
 Going back from 2.0 to 1.x keeps all VMs and virtual networks. Port forwards, firewall rules, containers, backup jobs and
 links to other servers are not known to 1.x and rest until you update again.

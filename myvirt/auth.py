@@ -81,7 +81,7 @@ def linked_server(authorization: str | None) -> str | None:
 
 
 # A linked server may manage everything except logins and this server's own links.
-_NOT_FOR_SERVERS = ("/api/auth", "/api/nodes")
+_NOT_FOR_SERVERS = ("/api/auth", "/api/nodes", "/api/update")
 
 
 def _server_path_ok(path: str) -> bool:

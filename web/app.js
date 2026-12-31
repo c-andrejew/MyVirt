@@ -1441,7 +1441,49 @@ async function viewTasks(main, alive) {
 // =====================================================================
 // Settings
 // =====================================================================
-async function viewSettings(main) {
+// Updates from GitHub: only when somebody clicks, never automatically
+async function updateCard(box, alive) {
+  let u = await GET('/api/update', ''), checking = false, lost = 0;
+  if (!alive()) return;
+  const draw = () => {
+    const f = u.found, l = u.last || {}, running = l.state === 'running';
+    setHTML(box, html`<div>Installed version: <b>${u.installed}</b>${l.state === 'ok' && l.version === u.installed ? html` <span class="muted small">since ${fmtTime(l.finished)}</span>` : ''}</div>
+      ${running ? html`<div><b>Installing version ${l.version}</b><div class="small">${lost > 2 ? 'MyVirt is restarting…' : l.step ? `Step ${l.step} of ${l.total}: ${l.message}` : l.message + '…'}</div></div>
+        <div class="progress"><span style="width:${l.total ? Math.round((l.step - 1) / l.total * 100) : 2}%"></span></div>
+        ${lost > 100 ? html`<div class="notice warn small">The server has not answered for some minutes. On the server, see: <code>systemctl status myvirt</code> and <code>journalctl -u myvirt-update</code></div>`
+          : html`<div class="muted small">This takes a few minutes. Your machines keep running. This page reloads by itself at the end.</div>`}` : html`
+        ${l.state === 'error' ? html`<div class="notice bad small"><b>The update to ${l.version} failed.</b> ${l.message}
+          ${l.log ? html`<details><summary>Details</summary><pre class="mono small" style="white-space:pre-wrap;max-height:260px;overflow:auto">${l.log}</pre></details>` : ''}</div>` : ''}
+        ${f && f.newer ? html`<div class="notice"><b>Version ${f.version} is available</b> (${new Date(f.date).toLocaleDateString()})<div class="small">${f.message}</div></div>`
+          : f ? html`<div>MyVirt is up to date. <span class="muted small">Checked ${fmtTime(f.checked)}</span></div>` : ''}
+        <div class="row"><button class="${f && f.newer ? '' : 'primary'}" data-upd="check" ${raw(checking ? 'disabled' : '')}>${checking ? 'Checking…' : 'Check for updates'}</button>
+          ${f && f.newer ? html`<button class="primary" data-upd="install" ${raw(checking ? 'disabled' : '')}>Install version ${f.version}</button>` : ''}</div>`}
+      <div class="muted small">MyVirt never looks for updates or installs them by itself. Source: <a href="${u.page}/commits/main" target="_blank" rel="noopener noreferrer">${u.page.replace('https://', '')}</a></div>`);
+  };
+  box.onclick = async e => {
+    const b = e.target.closest('[data-upd]');
+    if (!b || checking) return;
+    const f = u.found;
+    if (b.dataset.upd === 'install' && !(await confirmDialog(`Install version ${f.version}?`, html`MyVirt ${u.installed} is replaced by ${f.version}. Machines, users and settings are kept, and running machines keep running.
+      The web page is away for a moment at the end. If the update fails, MyVirt goes back to ${u.installed}.`, { okLabel: 'Install' }))) return;
+    checking = true; draw();
+    const r = await run(() => (b.dataset.upd === 'check' ? POST('/api/update/check', {}, '') : POST('/api/update/install', { commit: f.commit }, '')));
+    checking = false;
+    if (r && b.dataset.upd === 'check') u = r;
+    else if (r) u = await GET('/api/update', '').catch(() => ({ ...u, last: { state: 'running', version: f.version, message: 'Starting' } }));
+    if (alive()) draw();
+  };
+  every(3000, async () => {
+    if (!u.last || u.last.state !== 'running') return;
+    try { u = await GET('/api/update', ''); lost = 0; } catch (e) { lost++; }
+    if (!alive()) return;
+    if (u.last && u.last.state === 'ok') { location.reload(); return; }  // the new version brings new page files
+    draw();
+  });
+  draw();
+}
+
+async function viewSettings(main, alive) {
   setHTML(main, html`<div class="page-head"><h1>Settings</h1></div>
     <div class="grid cols-2">
       <div class="card"><div class="card-head"><h3>Change password</h3></div><div class="card-body">
@@ -1451,6 +1493,7 @@ async function viewSettings(main) {
           <label class="field"><span>Repeat new password</span><input type="password" name="new2" autocomplete="new-password" required></label>
           <div><button class="primary" type="submit">Change password</button></div>
         </form></div></div>
+      <div class="card"><div class="card-head"><h3>Updates</h3></div><div class="card-body stack" id="updates"><div class="muted">Loading…</div></div></div>
       <div class="card"><div class="card-head"><h3>About</h3></div><div class="card-body stack">
         <div>Logged in as <b>${S.user}</b>.</div>
         <div class="small muted">MyVirt manages KVM/QEMU virtual machines through libvirt and LXC containers through Incus. Service: <code>systemctl status myvirt</code>, logs: <code>journalctl -u myvirt -f</code>.
@@ -1464,4 +1507,5 @@ async function viewSettings(main) {
     const r = await run(() => POST('/api/auth/password', { old_password: f.old.value, new_password: f.new1.value }), 'Password changed – please log in again');
     if (r) showLogin();
   };
+  updateCard($('#updates'), alive).catch(e => { if (alive()) setHTML($('#updates'), html`<div class="notice bad">${e.message}</div>`); });
 }

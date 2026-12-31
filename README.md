@@ -18,6 +18,7 @@ LXC containers – on one server or on several linked ones.
 - **Storage**: libvirt directory pools, volumes, usage bars, host filesystems.
 - **Dashboard**: host CPU/RAM/network/disk graphs (1h–30d history), VM list with live CPU/RAM, events log.
 - **Uptime report**: status-page style availability bars for the host and each VM (24h / 7d / 30d).
+- **Updates on request**: *Settings → Updates* looks for a new version on GitHub and installs it with one click. Never automatic.
 - **Starts at boot**: the `myvirt` systemd service is enabled. VMs with *Start at boot* come back after a host reboot, and running VMs are shut down cleanly when the host shuts down.
 
 All building blocks are free for commercial use. See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
@@ -119,7 +120,8 @@ VPN; all other VMs, the server itself and MyVirt keep the normal connection.
 **Containers (LXC)**: **Create → Container** offers the official images of the LXC project (Ubuntu,
 Debian, Alpine, Fedora, …). They run unprivileged through [Incus](https://linuxcontainers.org/incus/) and live
 in the storage pool `myvirt`, one thin btrfs image below `/var/lib/incus`. CPU, memory and disk limits can be
-changed while a container runs. New containers with systemd (Ubuntu, Debian, Fedora, …) get *nesting*, because their
+changed while a container runs. They always apply, even though `lscpu` and `df` inside a container show the CPUs and
+the storage of the whole server (`nproc` shows the real number). New containers with systemd (Ubuntu, Debian, Fedora, …) get *nesting*, because their
 network may not start without it; they stay unprivileged. For others (e.g. Alpine) allow it to run Docker or Podman
 inside. Containers need the `incus` package of Ubuntu 24.04 or newer.
 
@@ -178,8 +180,9 @@ VMs; the VM page then says so. Free up space and click *Resume*.
 
 | Task | Command |
 |---|---|
-| Update to a newer version | copy the new folder to the server, then `sudo bash update.sh` (see INSTALLATION.md) |
-| Go back to the previous version | `sudo bash update.sh --rollback` |
+| Update to a newer version | *Settings → Updates*, or copy the new folder to the server, then `sudo bash update.sh` (see INSTALLATION.md) |
+| Go back to the previous version | `sudo bash update.sh --rollback` (after an update from the web page: in `/var/lib/myvirt-update/MyVirt`) |
+| Log of an update from the web page | `journalctl -u myvirt-update`, details in `/var/log/myvirt-install.log` |
 | Service status / restart | `systemctl status myvirt` / `sudo systemctl restart myvirt` |
 | Log of the root agent (networks, backups, transfers) | `journalctl -u 'myvirt-agent@*'` |
 | Network helper log | `journalctl -u myvirt-netcfg` (WireGuard itself: `journalctl -u wg-quick@wg0`) |
@@ -207,6 +210,7 @@ VMs; the VM page then says so. Free up space and click *Resume*.
 | `/var/lib/myvirt-netcfg` | network helper status, netplan backups, state of networks, firewall and server tunnel (root) |
 | `/var/lib/incus` | LXC containers (storage pool `myvirt`) |
 | `/var/lib/myvirt-backups` | program + database backups made by `update.sh` (last 5) |
+| `/var/lib/myvirt-update` | files of the last update from the web page |
 
 ## Architecture
 
@@ -228,6 +232,7 @@ Browser ──HTTPS :8006──► uvicorn + FastAPI (python -m myvirt, systemd:
 - `myvirt/network.py`: virtual networks, forwards, firewall. `myvirt/backups.py`: targets, jobs, schedule, restore.
 - `myvirt/nodes.py`: linked servers and the proxy to them. `myvirt/transfer.py`: moving and copying machines.
 - `helpers/myvirt-agent.py` + `agent_*.py`: the root agent. systemd starts one process per request; it accepts a fixed list of operations and checks every value again.
+- `myvirt/updates.py`, `helpers/release.py`, `helpers/agent_update.py`: look for a new version on GitHub (branch `main`; the version number in `myvirt/__init__.py` counts) and install it with `update.sh`.
 - `myvirt/console.py`: authenticated WebSocket ⇄ VNC bridge.
 - `myvirt/auth.py`: local users (scrypt), HttpOnly/Secure/SameSite=Strict session cookies, CSRF header check, login rate limiting.
 - `web/`: dependency-free single-page app (no build step).
@@ -236,6 +241,7 @@ Browser ──HTTPS :8006──► uvicorn + FastAPI (python -m myvirt, systemd:
 
 - The service runs as the unprivileged system user **myvirt** (member of the groups `libvirt` and `incus-admin`), with systemd sandboxing. Note that access to libvirt and Incus is still powerful – whoever can log in to MyVirt controls the VMs and can attach host devices – so expose port 8006 only to trusted networks, or put it behind a VPN.
 - ISOs can only come from the ISO library or a storage pool; storage pools cannot be created on system folders.
+- Updates from the web page come only from the `main` branch of github.com/c-andrejew/MyVirt over HTTPS and only if its version is newer; the root agent checks that itself. Whoever can change that branch can therefore change the program on servers whose administrator clicks *Install*, so protect the GitHub account with two-factor login. Linked servers cannot start updates.
 - The noVNC and xterm.js downloads are verified against pinned SHA-256 checksums.
 - Whoever can log in to one of two linked servers can also manage the other one (unless you linked them one way only). A linked server cannot change logins or links of the other one, and cannot redirect networks that exist there.
 - VNC servers listen only on `127.0.0.1`. The browser reaches them through the authenticated WebSocket proxy.

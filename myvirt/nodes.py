@@ -655,7 +655,7 @@ def _target_path(scope: dict, nid: str) -> str:
     """Path behind /p/ exactly as the browser encoded it."""
     raw = (scope.get("raw_path") or scope["path"].encode()).decode("ascii", "strict")
     rest = raw.split(f"/api/nodes/{nid}/p/", 1)[-1]
-    if rest.startswith(("auth", "nodes")) or ".." in rest or "//" in rest:
+    if rest.startswith(("auth", "nodes", "update")) or ".." in rest or "//" in rest:
         raise HTTPException(403, "Not allowed for linked servers")
     q = scope.get("query_string", b"").decode("ascii", "replace")
     return "/api/" + rest + (f"?{q}" if q else "")

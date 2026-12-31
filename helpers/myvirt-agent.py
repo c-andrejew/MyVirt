@@ -14,6 +14,7 @@ shell is ever involved:
     agent_net.py      routing/firewall of virtual networks, link to other servers
     agent_backup.py   backup targets (SMB, drives), backup, restore, VM transfer
     agent_disks.py    what is on the disks (before one is handed to a VM)
+    agent_update.py   install a new MyVirt version from GitHub
 
     myvirt-agent.py restore   at boot, before libvirt starts VMs: firewall + routes
     myvirt-agent.py legacy    before a rollback/uninstall: give networks back to libvirt
@@ -30,10 +31,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import agent_backup  # noqa: E402
 import agent_disks  # noqa: E402
 import agent_net  # noqa: E402
+import agent_update  # noqa: E402
 from agent_common import AgentError, Cancelled, log  # noqa: E402
 
 MAX_REQUEST = 4 * 1024 * 1024
-OPS = {**agent_net.OPS, **agent_backup.OPS, **agent_disks.OPS}
+OPS = {**agent_net.OPS, **agent_backup.OPS, **agent_disks.OPS, **agent_update.OPS}
 
 
 class Channel:
