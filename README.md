@@ -4,6 +4,38 @@ A small Proxmox-style virtualization manager. It installs on top of a normal
 **Ubuntu Server** and gives you a web interface for KVM/QEMU virtual machines and
 LXC containers – on one server or on several linked ones.
 
+## Quick start
+
+Log in to your Ubuntu server (22.04, 24.04 or 26.04), then:
+
+**Install**
+
+```bash
+git clone https://github.com/c-andrejew/MyVirt.git
+sudo bash MyVirt/install.sh
+```
+
+Answer the questions (Enter accepts the suggestions), then open `https://<server-ip>:8006`.
+
+**Update** – in the browser under *Settings → Updates* (from version 2.1), or:
+
+```bash
+git -C MyVirt pull
+sudo bash MyVirt/update.sh
+```
+
+Machines keep running. If there is no `MyVirt` folder from `git clone` yet, run the `git clone` line instead of the `git pull` line.
+
+**Go back to the previous version**
+
+```bash
+sudo bash MyVirt/update.sh --rollback
+```
+
+If `git` is missing: `sudo apt install git`. Without git, or step by step from a Windows PC: see [INSTALLATION.md](INSTALLATION.md).
+
+## Features
+
 - **ISO library**: upload ISOs from the browser (streamed, multi-GB), or let the server download them from a URL.
 - **Virtual machine or LXC container**: the *Create* dialog asks which one. Containers share the server's kernel, start in seconds and get a terminal in the browser.
 - **VMs** with a wizard: Linux, Windows 10/Server, or Windows 11 (UEFI + Secure Boot + TPM 2.0); BIOS or UEFI; VirtIO/SATA/SCSI disks; NAT or bridged network.
@@ -255,10 +287,3 @@ sudo bash uninstall.sh --purge  # also deletes /etc/myvirt and /var/lib/myvirt (
 ```
 
 Without `--purge`, users, settings and networks are kept: installing MyVirt again finds them. Drives and shares mounted below these folders are never deleted.
-
-## Update
-myvirt-new
-
-sudo bash update.sh
-
-cd ~ && rm -rf myvirt && mv myvirt-new myvirt # cleanup
