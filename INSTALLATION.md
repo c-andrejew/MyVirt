@@ -201,6 +201,7 @@ Before every update, `update.sh` saves the program files and the database to
 | Forgot the password | On the server: `sudo myvirt-admin set-password admin` |
 | Page does not open | Check that the server is on and on the same network, and that the address starts with **https://** |
 | Page does not open after upgrading Ubuntu to a newer version | Copy the current myvirt folder to the server and run `sudo bash update.sh` once (see *Updating MyVirt*). Your VMs are not affected |
+| A container has no IP address | Wait a few seconds after the start. If it still has none: **Resources → Edit**, tick **Allow nesting**, then restart the container (new containers get this by themselves since 2.0.3) |
 | Installer warns about virtualization | Switch on VT-x / AMD-V / SVM in the server's BIOS and run the installer again |
 | Any other error | The installer shows what failed. Send the file `/var/log/myvirt-install.log` to your IT contact |
 | Server unreachable after creating a bridge | Wait 2 minutes – the old network settings come back by themselves. Then open MyVirt at the old address |

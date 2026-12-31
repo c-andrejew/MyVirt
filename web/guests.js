@@ -314,7 +314,7 @@ async function viewCT(main, alive, uuid, tab) {
           ${row('Memory', `limit ${fmtMiB(ct.memory_mb)}`, edit)}
           ${row('Disk', ct.disk_gb ? `limit ${ct.disk_gb} GiB` : 'no limit', edit)}
           ${row('Start at boot', ct.autostart ? 'yes' : 'no', edit)}
-          ${row('Nesting (Docker, Podman)', ct.nesting ? 'allowed' : 'not allowed', edit)}
+          ${row('Nesting (systemd, Docker, Podman)', ct.nesting ? 'allowed' : 'not allowed', edit)}
           ${ct.nics.map(n => row(`Network (${n.dev})`, html`${n.source} <span class="mono muted small">${n.mac}</span> <span class="mono">${n.ips.join(', ')}</span>`,
             html`<button class="sm" data-act="nic" data-dev="${n.dev}" data-net="${n.network ? 'network:' + n.network : 'bridge:' + n.bridge}">Change network</button> <button class="sm danger" data-act="nic-del" data-dev="${n.dev}">Remove</button>`))}
         </tbody></table></div></div>`);
@@ -342,7 +342,7 @@ async function viewCT(main, alive, uuid, tab) {
           { name: 'memory_mb', label: 'Memory limit (MiB)', type: 'number', value: ct.memory_mb, min: 64, step: 64 },
           { name: 'disk_gb', label: 'Disk limit (GiB)', type: 'number', value: ct.disk_gb || '', min: 1 },
           { name: 'autostart', label: 'Start at boot', type: 'checkbox', value: ct.autostart, full: true },
-          { name: 'nesting', label: 'Allow nesting – needed to run Docker or Podman inside', type: 'checkbox', value: ct.nesting, full: true }],
+          { name: 'nesting', label: 'Allow nesting – most systems need it for their network, also for Docker or Podman', type: 'checkbox', value: ct.nesting, full: true }],
         onSubmit: v => PUT(`${base}/config`, v).then(r => { toast('Saved', 'ok'); return showNote(r); }),
       }));
       case 'add-nic': case 'nic': {

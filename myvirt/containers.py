@@ -262,6 +262,15 @@ def start() -> None:
 
 # ================================================================== images
 
+# Services of a recent systemd (also the one that asks for an IP address) start in a user namespace of their own. Without
+# nesting, AppArmor does not let them, and they hang: the container stays without network. These systems have no systemd:
+NO_SYSTEMD = {"alpine", "busybox", "devuan", "openwrt", "plamo", "slackware", "voidlinux"}
+
+
+def _needs_nesting(alias: str) -> bool:
+    return alias.split("/")[0].lower() not in NO_SYSTEMD
+
+
 _images: tuple[float, list] = (0.0, [])
 # shown when the image server cannot be asked
 _FALLBACK = [("Ubuntu", "26.04", "ubuntu/26.04"), ("Ubuntu", "24.04", "ubuntu/24.04"), ("Debian", "13", "debian/13"),
@@ -284,7 +293,8 @@ def _load_images() -> list[dict]:
         aliases.sort(key=lambda a: (a.count("/"), not any(c.isdigit() for c in a), len(a)))
         if root and aliases and ALIAS_RE.match(aliases[0]):
             out.append({"os": p.get("os") or "?", "release": p.get("release_title") or p.get("release") or "",
-                        "variant": p["variant"], "alias": aliases[0], "size": root.get("size")})
+                        "variant": p["variant"], "alias": aliases[0], "size": root.get("size"),
+                        "nesting": _needs_nesting(aliases[0])})
     def newest_first(x):  # 3.10 before 3.9, names like "edge" after the numbers
         num = re.match(r"\d+(\.\d+)*", (x["alias"].split("/") + [""])[1])
         ver = [int(n) for n in num.group().split(".")] if num else []
@@ -304,7 +314,8 @@ def images():
         except Exception as e:  # noqa: BLE001 – offline etc.
             log.warning("image list: %s", e)
             if not _images[1]:
-                return {"images": [{"os": o, "release": r, "variant": "default", "alias": a, "size": None}
+                return {"images": [{"os": o, "release": r, "variant": "default", "alias": a, "size": None,
+                                    "nesting": _needs_nesting(a)}
                                    for o, r, a in _FALLBACK],
                         "warning": "The image server images.linuxcontainers.org did not answer – this is a short built-in list."}
     return {"images": _images[1], "warning": None}
@@ -322,7 +333,7 @@ class ContainerCreate(BaseModel):
     network: str = "network:default"
     password: str = Field("", max_length=200)
     ssh_key: str = Field("", max_length=8000)
-    nesting: bool = False
+    nesting: bool | None = None  # None: if the system needs it
     autostart: bool = False
     start: bool = True
 
@@ -416,7 +427,7 @@ def create_container(body: ContainerCreate):
         raise HTTPException(400, "The password contains invalid characters")
     config = {"limits.cpu": str(body.vcpus), "limits.memory": f"{body.memory_mb}MiB",
               "boot.autostart": "true" if body.autostart else "false", "user.myvirt.created": str(int(time.time()))}
-    if body.nesting:
+    if _needs_nesting(body.image) if body.nesting is None else body.nesting:
         config["security.nesting"] = "true"
     devs = {"root": {"type": "disk", "path": "/", "pool": incus.POOL, "size": f"{body.disk_gb}GiB"}}
     if body.network != "none":

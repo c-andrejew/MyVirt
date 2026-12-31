@@ -84,6 +84,7 @@ async function createWizard(node = S.node) {
       if (!systems.includes(w.ct_os)) w.ct_os = systems[0];
       const list = d.images.filter(i => i.os === w.ct_os);
       if (!list.some(i => i.alias === w.image)) w.image = (list.find(i => /^ubuntu\/\d*[02468]\.04$|^debian\/13$/.test(i.alias)) || list[0] || {}).alias || '';  // LTS / stable, otherwise the newest
+      if (w.nesting_for !== w.ct_os) { w.nesting_for = w.ct_os; w.nesting = (list[0] || {}).nesting !== false; }  // suggestion for this system, can be changed in the next step
       return html`<div class="form-grid">
         ${d.imageWarning ? html`<div class="notice warn small full">${d.imageWarning}</div>` : ''}
         ${f({ name: 'ct_os', label: 'System', type: 'select', options: systems.map(o => ({ value: o, label: o })) })}
@@ -96,7 +97,7 @@ async function createWizard(node = S.node) {
       ${f({ name: 'ct_vcpus', label: 'CPUs', type: 'number', min: 1, max: 512, hint: 'Can be changed while it runs' })}
       ${f({ name: 'ct_memory', label: 'Memory limit (MiB)', type: 'number', min: 64, step: 64, hint: 'Upper limit; only what is used is taken' })}
       ${f({ name: 'ct_disk', label: 'Disk limit (GiB)', type: 'number', min: 1, step: 1, hint: 'Can be changed later' })}
-      ${f({ name: 'nesting', label: 'Allow nesting – needed to run Docker or Podman inside', type: 'checkbox', full: true })}</div>`,
+      ${f({ name: 'nesting', label: 'Allow nesting – most systems need it for their network, also for Docker or Podman', type: 'checkbox', full: true })}</div>`,
 
     // ---------------- both
     network: () => html`<div class="form-grid">
